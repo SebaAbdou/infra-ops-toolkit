@@ -186,5 +186,5 @@ Original collection of scripts with limited OS support:
 - Basic features
 - Python 2
 
-[2.0.0]: https://github.com/yourusername/sysadmin-shell-scripts/compare/v1.0.0...v2.0.0
-[1.0.0]: https://github.com/yourusername/sysadmin-shell-scripts/releases/tag/v1.0.0
+[2.0.0]: https://github.com/SebaAbdou/infra-ops-toolkit/compare/v1.0.0...v2.0.0
+[1.0.0]: https://github.com/SebaAbdou/infra-ops-toolkit/releases/tag/v1.0.0

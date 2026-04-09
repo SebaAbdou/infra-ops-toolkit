@@ -5,6 +5,9 @@
 #     Shared utilities for all scripts         #
 #                                               #
 #################################################
+# Author: Abdelwaheb Abderrahmene SEBA
+# Maintainer: Abdelwaheb Abderrahmene SEBA
+# Email: abdelwaheb.seba@gmail.com
 # Version: 1.0.0
 # Last Updated: 2025-10-18
 

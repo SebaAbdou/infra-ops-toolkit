@@ -294,7 +294,7 @@ crontab -e
   tasks:
     - name: Copy scripts
       copy:
-        src: sysadmin-shell-scripts/
+        src: infra-ops-toolkit/
         dest: /opt/scripts/
 
     - name: Install Nginx
@@ -392,7 +392,7 @@ done
 ```bash
 # System-wide
 sudo mkdir -p /opt/sysadmin-scripts
-sudo git clone https://github.com/user/sysadmin-shell-scripts.git /opt/sysadmin-scripts
+sudo git clone https://github.com/SebaAbdou/infra-ops-toolkit.git /opt/infra-ops-toolkit
 
 # Add to PATH
 echo 'export PATH="/opt/sysadmin-scripts/utilities:$PATH"' >> ~/.bashrc

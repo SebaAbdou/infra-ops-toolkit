@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Author: Abdelwaheb Abderrahmene SEBA
+# Maintainer: Abdelwaheb Abderrahmene SEBA
+# Email: abdelwaheb.seba@gmail.com
 
 cat <<'EOF'
 ================================================================================

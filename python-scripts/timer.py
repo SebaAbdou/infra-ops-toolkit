@@ -7,6 +7,10 @@ and comparison mode.
 
 Usage:
     python3 timer.py [options] command [command2 ...]
+Author: Abdelwaheb Abderrahmene SEBA
+Maintainer: Abdelwaheb Abderrahmene SEBA
+Email: abdelwaheb.seba@gmail.com
+
 """
 
 import argparse

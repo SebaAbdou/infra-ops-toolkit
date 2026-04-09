@@ -7,6 +7,10 @@ cache sizes, and usage statistics.
 
 Usage:
     python3 checkcpu.py [options]
+Author: Abdelwaheb Abderrahmene SEBA
+Maintainer: Abdelwaheb Abderrahmene SEBA
+Email: abdelwaheb.seba@gmail.com
+
 """
 
 import argparse

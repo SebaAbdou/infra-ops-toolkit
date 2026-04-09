@@ -320,7 +320,7 @@ Test in non-production first:
 
 ```bash
 # Clone to test
-git clone https://github.com/user/sysadmin-shell-scripts.git /tmp/test-scripts
+git clone https://github.com/SebaAbdou/infra-ops-toolkit.git /tmp/test-scripts
 
 # Test with your params
 cd /tmp/test-scripts
@@ -353,4 +353,4 @@ find python-scripts -name "*.py" -exec python3 -m py_compile {} \;
 
 - Script help: `./script.sh --help`
 - See README.md for full documentation
-- Report issues: https://github.com/user/sysadmin-shell-scripts/issues
+- Report issues: https://github.com/SebaAbdou/infra-ops-toolkit/issues

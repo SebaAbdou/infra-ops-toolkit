@@ -4,6 +4,9 @@
 #     Demo/Test Script for lib/common.sh       #
 #                                               #
 #################################################
+# Author: Abdelwaheb Abderrahmene SEBA
+# Maintainer: Abdelwaheb Abderrahmene SEBA
+# Email: abdelwaheb.seba@gmail.com
 
 set -euo pipefail
 

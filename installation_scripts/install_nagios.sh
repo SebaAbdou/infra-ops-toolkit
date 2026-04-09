@@ -8,6 +8,9 @@ set -euo pipefail
 #     Multi-OS support with HTTPS                #
 #                                               #
 #################################################
+# Author: Abdelwaheb Abderrahmene SEBA
+# Maintainer: Abdelwaheb Abderrahmene SEBA
+# Email: abdelwaheb.seba@gmail.com
 
 # Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

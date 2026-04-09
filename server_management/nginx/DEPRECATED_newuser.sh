@@ -5,6 +5,9 @@
 #     DEPRECATED - Use install_flask.sh         #
 #                                               #
 #################################################
+# Author: Abdelwaheb Abderrahmene SEBA
+# Maintainer: Abdelwaheb Abderrahmene SEBA
+# Email: abdelwaheb.seba@gmail.com
 
 cat <<'EOF'
 ╔════════════════════════════════════════════════════════════════╗

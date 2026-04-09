@@ -10,6 +10,10 @@ Usage:
     python3 portcheck.py example.com 80
     python3 portcheck.py 192.168.1.1 22 --timeout 5
     python3 portcheck.py example.com 80-443 --json
+Author: Abdelwaheb Abderrahmene SEBA
+Maintainer: Abdelwaheb Abderrahmene SEBA
+Email: abdelwaheb.seba@gmail.com
+
 """
 
 import sys
