@@ -142,7 +142,7 @@ RETENTION_DAYS=90
 EOF
 
 # Run backup
-./miscellaneous/dirbackup.sh /etc
+./utilities/dirbackup.sh /etc
 ```
 
 ## Troubleshooting
