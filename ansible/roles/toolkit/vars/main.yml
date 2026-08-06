@@ -1,0 +1,21 @@
+---
+_toolkit_dependencies:
+  RedHat:
+    - bash
+    - curl
+    - gnupg2
+    - tar
+    - util-linux
+  Debian:
+    - bash
+    - curl
+    - gnupg
+    - tar
+    - util-linux
+    - ca-certificates
+  Suse:
+    - bash
+    - curl
+    - gpg2
+    - tar
+    - util-linux

@@ -1,0 +1,14 @@
+# Managed by the infra-ops-toolkit Ansible role — do not edit by hand.
+[Unit]
+Description=Collect infra-ops-toolkit system metrics every {{ metrics_interval }}
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec={{ metrics_interval }}
+RandomizedDelaySec={{ metrics_randomized_delay }}
+Persistent=true
+AccuracySec=5s
+Unit=infra-ops-metrics.service
+
+[Install]
+WantedBy=timers.target

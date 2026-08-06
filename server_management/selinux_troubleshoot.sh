@@ -13,15 +13,16 @@ set -euo pipefail
 
 # Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
-require_root
+# Standard preamble: exit/interrupt traps, rich ERR backtrace, root check,
+# and a fail-fast platform gate (override with IOT_ALLOW_UNSUPPORTED=true).
+init_script --root --check-os
 
 # Configuration
 ACTION="${1:-status}"
-MODE="${MODE:-temporary}"  # temporary or permanent
+MODE="${MODE:-temporary}" # temporary or permanent
 BACKUP_CONFIG="${BACKUP_CONFIG:-yes}"
 
 print_header "SELinux Troubleshooting Tool"
@@ -47,7 +48,8 @@ get_selinux_status() {
 show_status() {
     print_header "SELinux Status"
 
-    local current_status=$(get_selinux_status)
+    local current_status
+    current_status="$(get_selinux_status)"
 
     echo "Current Mode: $current_status"
     echo
@@ -87,19 +89,26 @@ show_denials() {
 suggest_fixes() {
     print_header "SELinux Denial Analysis"
 
+    # A fixed /tmp path is a symlink-attack target when the script runs as
+    # root; mktemp gives an unpredictable name owned by us.
+    local DENIAL_LOG
+    DENIAL_LOG="$(make_temp_file)"
+
     if ! command_exists audit2why; then
-        print_warning "audit2why not found. Install policycoreutils-python-utils package"
-        print_info "To install:"
-        print_info "  RHEL/Rocky/AlmaLinux: dnf install policycoreutils-python-utils"
+        print_warning "audit2why is not installed"
+        print_info "Install the SELinux policy tooling with:"
+        print_info "  RHEL / Rocky / AlmaLinux / Fedora: $(get_package_manager) install policycoreutils-python-utils setroubleshoot-server"
+        print_info "  openSUSE / SLES:                   zypper install policycoreutils-python-utils"
+        print_info "  Debian / Ubuntu:                   apt install policycoreutils-python-utils selinux-utils"
         return 1
     fi
 
     print_info "Analyzing recent denials and suggesting fixes..."
     echo
 
-    if ausearch -m AVC,USER_AVC -ts recent 2>/dev/null > /tmp/selinux_denials.log; then
-        if [ -s /tmp/selinux_denials.log ]; then
-            audit2why -i /tmp/selinux_denials.log
+    if ausearch -m AVC,USER_AVC -ts recent 2>/dev/null >"${DENIAL_LOG}"; then
+        if [ -s "${DENIAL_LOG}" ]; then
+            audit2why -i "${DENIAL_LOG}"
             echo
             print_info "To generate a custom policy module:"
             print_info "  audit2allow -a -M my_policy"
@@ -107,7 +116,7 @@ suggest_fixes() {
         else
             print_success "No denials to analyze"
         fi
-        rm -f /tmp/selinux_denials.log
+        rm -f "${DENIAL_LOG}"
     else
         print_warning "Could not read audit log. Check audit daemon is running."
     fi
@@ -117,7 +126,8 @@ suggest_fixes() {
 set_permissive() {
     print_header "Setting SELinux to Permissive Mode"
 
-    local current_status=$(get_selinux_status)
+    local current_status
+    current_status="$(get_selinux_status)"
 
     if [ "$current_status" = "Permissive" ]; then
         print_warning "SELinux is already in Permissive mode"
@@ -160,7 +170,7 @@ set_permissive() {
     echo
 
     # Require confirmation
-    read -p "Are you sure you want to continue? (Type 'yes' to confirm): " confirm
+    read -r -p "Are you sure you want to continue? (Type 'yes' to confirm): " confirm
 
     if [ "$confirm" != "yes" ]; then
         print_info "Aborted. No changes made."
@@ -170,6 +180,8 @@ set_permissive() {
     # Determine mode
     if [ "$MODE" = "temporary" ]; then
         print_info "Setting SELinux to Permissive mode (temporary - reverts on reboot)..."
+        # iot-security-ok: changing the SELinux mode is this tool's declared
+        # purpose, and it happens only after an explicit "yes" confirmation.
         setenforce 0
         print_success "SELinux set to Permissive mode (temporary)"
         print_info "This change will revert to Enforcing on next reboot"
@@ -178,16 +190,20 @@ set_permissive() {
 
         # Backup config
         if [ "$BACKUP_CONFIG" = "yes" ]; then
-            local backup_file="/etc/selinux/config.backup-$(date +%Y%m%d_%H%M%S)"
+            local backup_file
+            backup_file="/etc/selinux/config.backup-$(date +%Y%m%d_%H%M%S)"
             cp /etc/selinux/config "$backup_file"
             print_info "Config backed up to: $backup_file"
         fi
 
         # Update config file
         sed -i 's/^SELINUX=enforcing/SELINUX=permissive/g' /etc/selinux/config
+        # iot-security-ok: this rewrites a *disabled* policy to permissive,
+        # which strengthens the host rather than weakening it.
         sed -i 's/^SELINUX=disabled/SELINUX=permissive/g' /etc/selinux/config
 
-        # Set current mode
+        # iot-security-ok: operator-requested, confirmed, and the previous
+        # config was backed up above.
         setenforce 0
 
         print_success "SELinux set to Permissive mode (permanent)"
@@ -215,7 +231,8 @@ set_permissive() {
 set_enforcing() {
     print_header "Setting SELinux to Enforcing Mode"
 
-    local current_status=$(get_selinux_status)
+    local current_status
+    current_status="$(get_selinux_status)"
 
     if [ "$current_status" = "Enforcing" ]; then
         print_success "SELinux is already in Enforcing mode"
@@ -235,13 +252,15 @@ set_enforcing() {
 
     # Backup config
     if [ "$BACKUP_CONFIG" = "yes" ]; then
-        local backup_file="/etc/selinux/config.backup-$(date +%Y%m%d_%H%M%S)"
+        local backup_file
+        backup_file="/etc/selinux/config.backup-$(date +%Y%m%d_%H%M%S)"
         cp /etc/selinux/config "$backup_file"
         print_info "Config backed up to: $backup_file"
     fi
 
     # Update config file
     sed -i 's/^SELINUX=permissive/SELINUX=enforcing/g' /etc/selinux/config
+    # iot-security-ok: restores enforcing mode from disabled.
     sed -i 's/^SELINUX=disabled/SELINUX=enforcing/g' /etc/selinux/config
 
     # Set current mode
@@ -310,7 +329,7 @@ main() {
         denials)
             show_denials
             ;;
-        suggest|fixes|analyze)
+        suggest | fixes | analyze)
             suggest_fixes
             ;;
         permissive)
@@ -319,7 +338,7 @@ main() {
         enforcing)
             set_enforcing
             ;;
-        help|--help|-h)
+        help | --help | -h)
             show_help
             ;;
         *)

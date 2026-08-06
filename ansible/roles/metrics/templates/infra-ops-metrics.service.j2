@@ -1,0 +1,36 @@
+# Managed by the infra-ops-toolkit Ansible role — do not edit by hand.
+[Unit]
+Description=infra-ops-toolkit system metrics collection
+Documentation=https://github.com/SebaAbdou/infra-ops-toolkit
+
+[Service]
+Type=oneshot
+User=root
+Environment=METRIC_PREFIX={{ metrics_prefix }}
+Environment=TEXTFILE_DIR={{ metrics_textfile_dir }}
+Environment=LOG_LEVEL=warn
+Environment=IOT_SYSLOG=false
+{% if metrics_pushgateway_url | length > 0 %}
+Environment=PUSHGATEWAY_URL={{ metrics_pushgateway_url }}
+Environment=PUSH_JOB={{ metrics_push_job }}
+ExecStart={{ toolkit_install_path }}/server_management/system_stats.sh --push
+{% else %}
+ExecStart={{ toolkit_install_path }}/server_management/system_stats.sh --textfile
+{% endif %}
+TimeoutStartSec=60
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths={{ metrics_textfile_dir }}
+ProtectHome=read-only
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

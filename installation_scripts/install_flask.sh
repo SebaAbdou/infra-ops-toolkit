@@ -3,65 +3,137 @@ set -euo pipefail
 
 #################################################
 #                                               #
-#     Install Flask application with Gunicorn  #
-#     Includes Nginx reverse proxy setup        #
-#     Multi-OS support with systemd service     #
+#   Flask + Gunicorn + Nginx application stack  #
+#   PEP 668 safe: everything lives in a venv    #
 #                                               #
 #################################################
-# Author: Abdelwaheb Abderrahmene SEBA
+# Author:     Abdelwaheb Abderrahmene SEBA
 # Maintainer: Abdelwaheb Abderrahmene SEBA
-# Email: abdelwaheb.seba@gmail.com
+# Email:      abdelwaheb.seba@gmail.com
 
-# Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
-require_root
-
-# Configuration
-DOMAIN="${1:-}"
-PYTHON_VERSION="${PYTHON_VERSION:-3}"
+DOMAIN="${DOMAIN:-}"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
 FLASK_APP_REPO="${FLASK_APP_REPO:-}"
-GUNICORN_WORKERS="${GUNICORN_WORKERS:-3}"
+GUNICORN_WORKERS="${GUNICORN_WORKERS:-auto}"
 ENABLE_SSL="${ENABLE_SSL:-no}"
 INSTALL_NGINX="${INSTALL_NGINX:-yes}"
 
-print_header "Flask Application Installer"
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [OPTIONS] <domain.tld>
 
-# Detect OS
-OS=$(detect_os)
-PKG_MGR=$(get_package_manager)
+Deploy a Flask application behind Gunicorn and Nginx, with a hardened systemd
+unit and a dedicated unprivileged service account.
 
-print_info "Detected OS: $OS"
-print_info "Package manager: $PKG_MGR"
-echo
+Options:
+  -r, --repo URL          Clone this Git repository instead of scaffolding a demo app
+  -w, --workers N         Gunicorn worker count (default: auto = 2 x CPU + 1)
+  -P, --python BIN        Python interpreter to build the venv with (default: python3)
+      --no-nginx          Do not install or configure Nginx
+      --ssl               Request a Let's Encrypt certificate afterwards
+      --dry-run           Print every change without applying it
+  -h, --help              Show this help
 
-# Validate domain
-validate_domain_input() {
-    if [[ -z "$DOMAIN" ]]; then
-        error_exit "Usage: $0 <domain-name.tld> [options]
+All Python dependencies are installed into a virtualenv under the site
+account's home. Nothing is ever installed into the system interpreter, which
+every current distribution marks externally managed (PEP 668).
 
 Examples:
-  $0 app.example.com                              # Basic Flask installation
-  FLASK_APP_REPO=github.com/user/app $0 app.com  # Install from Git repo
-  ENABLE_SSL=yes $0 app.example.com               # With SSL certificate
-  GUNICORN_WORKERS=5 $0 api.example.com           # Custom worker count"
+  sudo $(basename "$0") app.example.com
+  sudo $(basename "$0") --repo https://github.com/me/app.git --workers 8 api.example.com
+EOF
+}
+
+POSITIONAL=()
+while (($#)); do
+    case "$1" in
+        -r | --repo)
+            FLASK_APP_REPO="${2:?}"
+            shift 2
+            ;;
+        -w | --workers)
+            GUNICORN_WORKERS="${2:?}"
+            shift 2
+            ;;
+        -P | --python)
+            PYTHON_BIN="${2:?}"
+            shift 2
+            ;;
+        --no-nginx)
+            INSTALL_NGINX=no
+            shift
+            ;;
+        --ssl)
+            ENABLE_SSL=yes
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=true
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -*)
+            print_error "Unknown option: $1"
+            usage >&2
+            exit 2
+            ;;
+        *)
+            POSITIONAL+=("$1")
+            shift
+            ;;
+    esac
+done
+((${#POSITIONAL[@]})) && DOMAIN="${POSITIONAL[0]}"
+
+init_script --root --check-os
+
+OS="$(detect_os)"
+OS_ID="$(detect_os_id)"
+OS_MAJOR="$(detect_os_major)"
+
+# Gunicorn's own sizing guidance is (2 x cores) + 1 for sync workers.
+if [[ "$GUNICORN_WORKERS" == "auto" ]]; then
+    GUNICORN_WORKERS=$((($(nproc 2>/dev/null || echo 1) * 2) + 1))
+fi
+
+print_header "Flask Application Installer"
+print_info "Platform : $(detect_os_pretty) [$(detect_arch)]"
+is_dry_run && print_warning "DRY RUN — no changes will be applied"
+
+# Validate inputs before anything touches the system
+validate_inputs() {
+    [[ -n "$DOMAIN" ]] || {
+        print_error "A domain name is required"
+        usage >&2
+        exit 2
+    }
+    validate_domain "$DOMAIN" || exit 2
+    if ! [[ "$GUNICORN_WORKERS" =~ ^[0-9]+$ ]] || ((GUNICORN_WORKERS < 1)); then
+        error_exit "Invalid worker count: ${GUNICORN_WORKERS}" 2
+    fi
+    [[ -n "$FLASK_APP_REPO" ]] && { validate_url "$FLASK_APP_REPO" || exit 2; }
+
+    USERNAME="${DOMAIN%%.*}"
+    USERNAME="${USERNAME//[^a-zA-Z0-9_-]/}"
+    [[ -n "$USERNAME" ]] || error_exit "Could not derive a service account name from ${DOMAIN}" 2
+    if [[ "$USERNAME" =~ ^(root|bin|daemon|nginx|www-data|nobody)$ ]]; then
+        error_exit "Refusing to reuse the system account '${USERNAME}'" 2
     fi
 
-    if ! validate_domain "$DOMAIN"; then
-        error_exit "Invalid domain format: $DOMAIN"
-    fi
-
-    USERNAME=$(echo "$DOMAIN" | cut -d. -f1)
-
-    print_info "Domain: $DOMAIN"
-    print_info "Username: $USERNAME"
-    print_info "Python version: $PYTHON_VERSION"
-    print_info "Gunicorn workers: $GUNICORN_WORKERS"
-    print_info "Install Nginx: $INSTALL_NGINX"
-    print_info "SSL: $ENABLE_SSL"
+    print_info "Domain    : ${DOMAIN}"
+    print_info "Account   : ${USERNAME}"
+    print_info "Python    : ${PYTHON_BIN}"
+    print_info "Workers   : ${GUNICORN_WORKERS}"
+    print_info "Nginx     : ${INSTALL_NGINX}"
+    print_info "TLS       : ${ENABLE_SSL}"
+    [[ -n "$FLASK_APP_REPO" ]] && print_info "Repository: ${FLASK_APP_REPO}"
     echo
 }
 
@@ -71,420 +143,499 @@ install_dependencies() {
 
     case "$OS" in
         rhel)
-            case "$PKG_MGR" in
-                dnf)
-                    dnf install -y python${PYTHON_VERSION} python${PYTHON_VERSION}-pip python${PYTHON_VERSION}-devel \
-                        git gcc make
-                    ;;
-                yum)
-                    yum install -y python${PYTHON_VERSION} python${PYTHON_VERSION}-pip python${PYTHON_VERSION}-devel \
-                        git gcc make
-                    ;;
-            esac
+            pkg_install python3 python3-pip python3-devel git gcc make redhat-rpm-config
             ;;
         debian)
-            apt-get update
-            apt-get install -y python${PYTHON_VERSION} python${PYTHON_VERSION}-pip python${PYTHON_VERSION}-venv \
-                python${PYTHON_VERSION}-dev git build-essential
+            pkg_refresh
+            # python3-venv is a separate package on Debian/Ubuntu and is what
+            # makes `python3 -m venv` work at all.
+            pkg_install python3 python3-pip python3-venv python3-dev git build-essential
+            ;;
+        suse)
+            pkg_install python3 python3-pip python3-devel git gcc make
             ;;
         *)
-            error_exit "Unsupported OS: $OS"
+            error_exit "No dependency path for ${OS_ID}"
             ;;
     esac
 
-    print_success "Dependencies installed"
+    command_exists "$PYTHON_BIN" || is_dry_run \
+        || error_exit "${PYTHON_BIN} is not available after installing dependencies"
+
+    is_dry_run || print_info "Interpreter: $("$PYTHON_BIN" --version 2>&1)"
+    print_success "System dependencies installed"
 }
 
 # Install Nginx if requested
 install_nginx() {
-    if [[ "$INSTALL_NGINX" != "yes" ]]; then
+    [[ "$INSTALL_NGINX" == "yes" ]] || {
         print_info "Skipping Nginx installation"
         return 0
-    fi
+    }
 
     if command_exists nginx; then
-        print_info "Nginx is already installed"
+        print_info "Nginx is already installed: $(nginx -v 2>&1 | awk -F/ '{print $2}')"
+    else
+        print_header "Installing Nginx"
+        case "$OS" in
+            rhel) pkg_install nginx ;;
+            debian)
+                pkg_refresh
+                pkg_install nginx
+                ;;
+            suse) pkg_install nginx ;;
+            *) error_exit "No Nginx package path for ${OS_ID}" ;;
+        esac
+    fi
+
+    start_and_enable nginx
+    open_firewall_service http || open_firewall_port 80 tcp || true
+    open_firewall_service https || open_firewall_port 443 tcp || true
+    print_success "Nginx ready"
+}
+
+# Create the unprivileged account the application runs as
+create_app_user() {
+    print_header "Provisioning the service account: ${USERNAME}"
+
+    local user_home="/home/${USERNAME}"
+
+    if id "$USERNAME" >/dev/null 2>&1; then
+        print_info "Account ${USERNAME} already exists; reusing it"
+    else
+        # A login shell is intentional here: operators deploy code as this user.
+        run_cmd useradd --create-home --shell /bin/bash --comment "flask app: ${DOMAIN}" "$USERNAME" \
+            || error_exit "Could not create the ${USERNAME} account"
+        run_cmd passwd --lock "$USERNAME" >/dev/null 2>&1 || true
+        print_success "Account ${USERNAME} created (password login disabled)"
+    fi
+
+    # The web server needs group membership to reach the Gunicorn UNIX socket.
+    local web_user=""
+    getent group nginx >/dev/null 2>&1 && web_user=nginx
+    getent group www-data >/dev/null 2>&1 && web_user=www-data
+    if [[ -n "$web_user" ]]; then
+        run_cmd usermod -a -G "$USERNAME" "$web_user"
+        print_info "Added ${web_user} to the ${USERNAME} group (socket access)"
+    fi
+
+    run_cmd install -d -m 0750 -o "$USERNAME" -g "$USERNAME" \
+        "${user_home}/public_html" "${user_home}/logs" "${user_home}/backup"
+    # 0710: the web server's group can traverse, nothing else can list.
+    run_cmd chmod 0710 "$user_home"
+    run_cmd chgrp "${web_user:-$USERNAME}" "$user_home" 2>/dev/null || true
+
+    print_success "Directory layout ready under ${user_home}"
+}
+
+# Build the application virtualenv
+#
+# Every dependency lands here rather than in /usr: Debian 12+, Ubuntu 23.04+,
+# Fedora 38+ and RHEL 10 all ship an externally-managed system interpreter and
+# refuse `pip install` into it (PEP 668). A venv is not a workaround for that
+# rule — it is the mechanism the rule exists to push you towards.
+setup_virtualenv() {
+    print_header "Building the application virtualenv"
+
+    local user_home="/home/${USERNAME}"
+    local venv_path="${user_home}/public_html/venv"
+
+    if is_dry_run; then
+        print_info "[DRY RUN] Would create ${venv_path} and install flask, gunicorn"
         return 0
     fi
 
-    print_header "Installing Nginx"
+    # Built as the service account so nothing in the tree ends up root-owned.
+    sudo -u "$USERNAME" "$PYTHON_BIN" -m venv "$venv_path" \
+        || error_exit "Failed to create the virtualenv at ${venv_path}"
 
-    case "$OS" in
-        rhel)
-            local rhel_version=$(rpm -E %{rhel})
+    sudo -u "$USERNAME" "${venv_path}/bin/python" -m pip install --upgrade --quiet \
+        pip setuptools wheel \
+        || error_exit "Failed to bootstrap pip inside the virtualenv"
 
-            # Add Nginx repo
-            cat > /etc/yum.repos.d/nginx.repo <<EOF
-[nginx-stable]
-name=nginx stable repo
-baseurl=http://nginx.org/packages/rhel/${rhel_version}/\$basearch/
-gpgcheck=1
-enabled=1
-gpgkey=https://nginx.org/keys/nginx_signing.key
-module_hotfixes=true
-EOF
+    sudo -u "$USERNAME" "${venv_path}/bin/python" -m pip install --quiet \
+        "flask>=3.0" "gunicorn>=23.0" \
+        || error_exit "Failed to install Flask and Gunicorn"
 
-            $PKG_MGR install -y nginx
-            ;;
-        debian)
-            apt-get install -y nginx
-            ;;
-    esac
-
-    systemctl enable nginx
-    systemctl start nginx
-
-    # Configure firewall
-    if command_exists firewall-cmd; then
-        firewall-cmd --permanent --add-service=http
-        firewall-cmd --permanent --add-service=https
-        firewall-cmd --reload
-    elif command_exists ufw; then
-        ufw allow 'Nginx Full'
-    fi
-
-    print_success "Nginx installed"
+    print_success "Virtualenv ready: $("${venv_path}/bin/python" --version 2>&1) at ${venv_path}"
 }
 
-# Create application user
-create_app_user() {
-    print_header "Creating application user: $USERNAME"
-
-    if id "$USERNAME" &>/dev/null; then
-        print_warning "User $USERNAME already exists"
-    else
-        useradd -m -s /bin/bash "$USERNAME"
-        print_success "User $USERNAME created"
-    fi
-
-    # Add user to appropriate group for Nginx
-    if getent group nginx &>/dev/null; then
-        usermod -a -G "$USERNAME" nginx
-    elif getent group www-data &>/dev/null; then
-        usermod -a -G "$USERNAME" www-data
-    fi
-
-    # Create directory structure
-    local user_home="/home/$USERNAME"
-    mkdir -p "$user_home"/{logs,public_html,backup}
-
-    # Set permissions
-    chmod 755 "$user_home"
-    chown -R "$USERNAME:$USERNAME" "$user_home"
-
-    # SELinux contexts (RHEL only)
-    if command_exists chcon; then
-        print_info "Setting SELinux contexts..."
-        chcon -Rt httpd_log_t "$user_home/logs/" 2>/dev/null || true
-        chcon -Rt httpd_sys_content_t "$user_home/public_html/" 2>/dev/null || true
-    fi
-
-    print_success "User and directories created"
-}
-
-# Setup Python virtual environment
-setup_virtualenv() {
-    print_header "Setting up Python virtual environment"
-
-    local user_home="/home/$USERNAME"
-    local venv_path="$user_home/public_html/venv"
-
-    # Create virtual environment as the user
-    sudo -u "$USERNAME" bash <<EOF
-set -euo pipefail
-cd "$user_home/public_html"
-
-# Create virtual environment
-python${PYTHON_VERSION} -m venv venv
-
-# Activate and upgrade pip
-source venv/bin/activate
-pip install --upgrade pip setuptools wheel
-
-# Install Flask and Gunicorn
-pip install flask gunicorn
-
-# Deactivate
-deactivate
-EOF
-
-    print_success "Virtual environment created at $venv_path"
-}
-
-# Deploy Flask application
+# Deploy the application: clone a repository, or scaffold a working demo
 deploy_flask_app() {
-    print_header "Deploying Flask application"
+    print_header "Deploying the application"
 
-    local user_home="/home/$USERNAME"
-    local app_dir="$user_home/public_html"
+    local app_dir="/home/${USERNAME}/public_html/app"
+    local venv="/home/${USERNAME}/public_html/venv"
+
+    if is_dry_run; then
+        print_info "[DRY RUN] Would populate ${app_dir}$([[ -n "$FLASK_APP_REPO" ]] && echo " from ${FLASK_APP_REPO}")"
+        return 0
+    fi
 
     if [[ -n "$FLASK_APP_REPO" ]]; then
-        print_info "Cloning application from repository: $FLASK_APP_REPO"
+        print_info "Cloning ${FLASK_APP_REPO}"
+        if [[ -d "${app_dir}/.git" ]]; then
+            sudo -u "$USERNAME" git -C "$app_dir" pull --ff-only \
+                || print_warning "git pull failed; leaving the existing checkout in place"
+        else
+            run_cmd rm -rf "$app_dir"
+            sudo -u "$USERNAME" git clone --depth 1 "$FLASK_APP_REPO" "$app_dir" \
+                || error_exit "Failed to clone ${FLASK_APP_REPO}"
+        fi
 
-        sudo -u "$USERNAME" bash <<EOF
-set -euo pipefail
-cd "$app_dir"
+        if [[ -f "${app_dir}/requirements.txt" ]]; then
+            print_info "Installing requirements.txt into the virtualenv"
+            sudo -u "$USERNAME" "${venv}/bin/python" -m pip install --quiet \
+                -r "${app_dir}/requirements.txt" \
+                || error_exit "Dependency installation failed"
+        else
+            print_warning "No requirements.txt found in the repository"
+        fi
+        print_success "Application deployed from ${FLASK_APP_REPO}"
+        return 0
+    fi
 
-# Clone repository
-git clone "$FLASK_APP_REPO" app || {
-    echo "Failed to clone repository"
-    exit 1
-}
+    print_info "Scaffolding a demo application"
+    run_cmd install -d -m 0750 -o "$USERNAME" -g "$USERNAME" \
+        "$app_dir" "${app_dir}/static" "${app_dir}/templates"
 
-# Install requirements if they exist
-if [ -f app/requirements.txt ]; then
-    source venv/bin/activate
-    pip install -r app/requirements.txt
-    deactivate
-fi
-EOF
+    write_file "${app_dir}/run.py" 0640 <<'PYTHON'
+"""Minimal Flask application served by Gunicorn behind Nginx."""
 
-        print_success "Application cloned from repository"
-    else
-        print_info "Creating sample Flask application"
+import os
+import platform
 
-        # Create sample Flask app
-        sudo -u "$USERNAME" bash <<'EOF'
-set -euo pipefail
-cd ~/public_html
-
-mkdir -p app/static app/templates
-
-# Create simple Flask app
-cat > app/run.py <<'PYTHON'
-from flask import Flask, render_template
+from flask import Flask, jsonify, render_template
 
 app = Flask(__name__)
 
-@app.route('/')
+
+@app.route("/")
 def index():
-    return render_template('index.html')
+    return render_template(
+        "index.html",
+        hostname=platform.node(),
+        python=platform.python_version(),
+        pid=os.getpid(),
+    )
 
-@app.route('/health')
+
+@app.route("/health")
 def health():
-    return {'status': 'healthy'}, 200
+    """Liveness probe. Keep it cheap: no database, no outbound calls."""
+    return jsonify(status="healthy"), 200
 
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000)
+
+@app.route("/ready")
+def ready():
+    """Readiness probe. Extend this with real dependency checks."""
+    return jsonify(status="ready"), 200
+
+
+if __name__ == "__main__":
+    # Development only. In production Gunicorn imports `app` from this module.
+    app.run(host="127.0.0.1", port=5000, debug=False)
 PYTHON
 
-# Create index template
-cat > app/templates/index.html <<'HTML'
+    write_file "${app_dir}/templates/index.html" 0640 <<'HTML'
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Flask Application</title>
-    <style>
-        body { font-family: Arial, sans-serif; margin: 40px; background: #f4f4f4; }
-        .container { background: white; padding: 30px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-        h1 { color: #000; }
-        .info { background: #e7f5ff; padding: 15px; border-radius: 4px; margin-top: 20px; }
-    </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flask on Gunicorn</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+           margin: 0; display: grid; place-items: center; min-height: 100vh;
+           background: Canvas; color: CanvasText; }
+    main { max-width: 42rem; padding: 2.5rem; border-radius: 12px;
+           border: 1px solid color-mix(in srgb, CanvasText 15%, transparent); }
+    h1 { margin-top: 0; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: .4rem 1rem; }
+    dt { font-weight: 600; opacity: .7; }
+    code { font-family: ui-monospace, SFMono-Regular, monospace; }
+  </style>
 </head>
 <body>
-    <div class="container">
-        <h1>Flask Application Running</h1>
-        <p>Your Flask application is successfully deployed and running with Gunicorn.</p>
-        <div class="info">
-            <strong>Endpoints:</strong><br>
-            / - This page<br>
-            /health - Health check endpoint
-        </div>
-    </div>
+  <main>
+    <h1>Flask is running</h1>
+    <p>Served by Gunicorn over a UNIX socket, reverse-proxied by Nginx.</p>
+    <dl>
+      <dt>Host</dt><dd><code>{{ hostname }}</code></dd>
+      <dt>Python</dt><dd><code>{{ python }}</code></dd>
+      <dt>Worker PID</dt><dd><code>{{ pid }}</code></dd>
+      <dt>Probes</dt><dd><code>/health</code>, <code>/ready</code></dd>
+    </dl>
+  </main>
 </body>
 </html>
 HTML
 
-# Create requirements.txt
-cat > app/requirements.txt <<'REQUIREMENTS'
+    write_file "${app_dir}/requirements.txt" 0640 <<'REQUIREMENTS'
 Flask>=3.0.0
-gunicorn>=21.2.0
+gunicorn>=23.0.0
 REQUIREMENTS
 
-# Install requirements
-source venv/bin/activate
-pip install -r app/requirements.txt
-deactivate
-EOF
+    run_cmd chown -R "${USERNAME}:${USERNAME}" "$app_dir"
+    sudo -u "$USERNAME" "${venv}/bin/python" -m pip install --quiet \
+        -r "${app_dir}/requirements.txt" \
+        || error_exit "Dependency installation failed"
 
-        print_success "Sample Flask application created"
-    fi
+    print_success "Demo application scaffolded in ${app_dir}"
 }
 
-# Create Gunicorn systemd service
+# Create the Gunicorn systemd unit
+#
+# The sandboxing directives below are the difference between "a Python process
+# running as a low-privileged user" and "a Python process that cannot see the
+# rest of the filesystem, cannot gain privileges, and cannot write anywhere it
+# was not explicitly given". If the app is ever compromised, these are what
+# bound the blast radius.
 create_gunicorn_service() {
-    print_header "Creating Gunicorn systemd service"
+    print_header "Creating the Gunicorn systemd unit"
 
-    local user_home="/home/$USERNAME"
-    local service_file="/etc/systemd/system/${USERNAME}.service"
+    local user_home="/home/${USERNAME}"
+    local venv="${user_home}/public_html/venv"
+    local socket="/run/${USERNAME}/${USERNAME}.sock"
 
-    cat > "$service_file" <<EOF
+    write_file "/etc/systemd/system/${USERNAME}.service" 0644 <<EOF
+# Managed by infra-ops-toolkit ${IOT_VERSION}
 [Unit]
-Description=Gunicorn instance to serve Flask app for $USERNAME
-After=network.target
+Description=Gunicorn WSGI server for ${DOMAIN}
+Documentation=https://docs.gunicorn.org/
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=notify
-User=$USERNAME
-Group=$USERNAME
-WorkingDirectory=$user_home/public_html/app
-Environment="PATH=$user_home/public_html/venv/bin"
-ExecStart=$user_home/public_html/venv/bin/gunicorn \\
-    --workers $GUNICORN_WORKERS \\
-    --bind unix:$user_home/public_html/${USERNAME}.sock \\
+User=${USERNAME}
+Group=${USERNAME}
+RuntimeDirectory=${USERNAME}
+RuntimeDirectoryMode=0750
+WorkingDirectory=${user_home}/public_html/app
+Environment="PATH=${venv}/bin"
+Environment="PYTHONUNBUFFERED=1"
+Environment="PYTHONDONTWRITEBYTECODE=1"
+
+ExecStart=${venv}/bin/gunicorn \\
+    --workers ${GUNICORN_WORKERS} \\
+    --worker-class sync \\
+    --bind unix:${socket} \\
     --umask 007 \\
-    --access-logfile $user_home/logs/gunicorn-access.log \\
-    --error-logfile $user_home/logs/gunicorn-error.log \\
+    --timeout 60 \\
+    --graceful-timeout 30 \\
+    --max-requests 1000 \\
+    --max-requests-jitter 100 \\
+    --access-logfile ${user_home}/logs/gunicorn-access.log \\
+    --error-logfile ${user_home}/logs/gunicorn-error.log \\
     --log-level info \\
     run:app
+
 ExecReload=/bin/kill -s HUP \$MAINPID
 KillMode=mixed
-TimeoutStopSec=5
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30
+
+# --- sandboxing -----------------------------------------------------------
+NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=${user_home}/logs ${user_home}/public_html
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=false
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0007
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
-    # Reload systemd and enable service
-    systemctl daemon-reload
-    systemctl enable "${USERNAME}.service"
-    systemctl start "${USERNAME}.service"
+    run_cmd systemctl daemon-reload
+    start_and_enable "${USERNAME}.service"
 
-    # Check status
-    if systemctl is-active --quiet "${USERNAME}.service"; then
-        print_success "Gunicorn service created and started"
-    else
-        print_warning "Gunicorn service created but failed to start. Check logs with: journalctl -u ${USERNAME}.service"
+    if ! is_dry_run && ! service_is_active "${USERNAME}.service"; then
+        print_warning "The unit did not start; inspect it with:"
+        print_warning "  journalctl -u ${USERNAME}.service -n 50 --no-pager"
+        print_warning "A SystemCallFilter denial shows up as SIGSYS in the journal."
     fi
 }
 
-# Configure Nginx reverse proxy
+# Configure Nginx as the reverse proxy in front of Gunicorn
 configure_nginx() {
-    if [[ "$INSTALL_NGINX" != "yes" ]]; then
-        return 0
+    [[ "$INSTALL_NGINX" == "yes" ]] || return 0
+    print_header "Configuring the Nginx reverse proxy"
+
+    local user_home="/home/${USERNAME}"
+    run_cmd install -d -m 0755 /etc/nginx/sites-available /etc/nginx/sites-enabled
+
+    if [[ ! -f /etc/nginx/nginx.conf ]]; then
+        is_dry_run || error_exit "/etc/nginx/nginx.conf is missing; the package install did not complete"
+        print_info "[DRY RUN] Would add the sites-enabled include to nginx.conf"
+    elif ! grep -qE '^[[:space:]]*include[[:space:]]+/etc/nginx/sites-enabled/' /etc/nginx/nginx.conf; then
+        backup_file /etc/nginx/nginx.conf >/dev/null
+        run_cmd sed -i '0,/^\s*http\s*{/s//&\n    include \/etc\/nginx\/sites-enabled\/*.conf;/' \
+            /etc/nginx/nginx.conf
     fi
 
-    print_header "Configuring Nginx reverse proxy"
+    write_file "/etc/nginx/sites-available/${DOMAIN}.conf" 0644 <<EOF
+# Managed by infra-ops-toolkit ${IOT_VERSION}
+upstream ${USERNAME}_app {
+    server unix:/run/${USERNAME}/${USERNAME}.sock;
+    keepalive 16;
+}
 
-    local user_home="/home/$USERNAME"
-
-    # Create sites directories
-    mkdir -p /etc/nginx/sites-available
-    mkdir -p /etc/nginx/sites-enabled
-
-    # Update nginx.conf if needed
-    if ! grep -q "sites-enabled" /etc/nginx/nginx.conf; then
-        cp /etc/nginx/nginx.conf "/etc/nginx/nginx.conf.bak-$(date +%Y%m%d)"
-        sed -i '/http {/a\    include /etc/nginx/sites-enabled/*.conf;' /etc/nginx/nginx.conf
-    fi
-
-    # Create Nginx vhost
-    cat > "/etc/nginx/sites-available/${DOMAIN}.conf" <<EOF
 server {
     listen 80;
     listen [::]:80;
+    server_name ${DOMAIN} www.${DOMAIN};
 
-    server_name $DOMAIN www.$DOMAIN;
+    access_log ${user_home}/logs/nginx-access.log;
+    error_log  ${user_home}/logs/nginx-error.log;
 
-    access_log $user_home/logs/nginx-access.log;
-    error_log $user_home/logs/nginx-error.log;
+    # Gunicorn streams responses; buffering the whole body defeats that and
+    # inflates memory on large downloads.
+    proxy_buffering off;
+    client_max_body_size 16m;
 
-    # Flask application via Gunicorn socket
     location / {
-        proxy_pass http://unix:$user_home/public_html/${USERNAME}.sock;
-        proxy_set_header Host \$http_host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_pass http://${USERNAME}_app;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host              \$http_host;
+        proxy_set_header X-Real-IP         \$remote_addr;
+        proxy_set_header X-Forwarded-For   \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Forwarded-Host  \$host;
 
-        # Timeouts
-        proxy_connect_timeout 60s;
-        proxy_send_timeout 60s;
-        proxy_read_timeout 60s;
+        proxy_connect_timeout 10s;
+        proxy_send_timeout    60s;
+        proxy_read_timeout    60s;
     }
 
-    # Static files
-    location /static {
-        alias $user_home/public_html/app/static;
+    location /static/ {
+        alias ${user_home}/public_html/app/static/;
         expires 30d;
+        access_log off;
         add_header Cache-Control "public, immutable";
     }
 
-    # Security headers
+    # Health endpoints are for probes, not for the public internet.
+    location = /health {
+        proxy_pass http://${USERNAME}_app;
+        access_log off;
+        allow 127.0.0.1;
+        allow ::1;
+        deny all;
+    }
+
+    location ~ /\. {
+        deny all;
+    }
+
+    # X-XSS-Protection is deliberately omitted: the browser auditor it enabled
+    # has been removed everywhere and its filtering mode was itself exploitable.
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
-    add_header X-XSS-Protection "1; mode=block" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
 }
 EOF
 
-    # Enable site
-    ln -sf "/etc/nginx/sites-available/${DOMAIN}.conf" "/etc/nginx/sites-enabled/${DOMAIN}.conf"
+    run_cmd ln -sf "/etc/nginx/sites-available/${DOMAIN}.conf" \
+        "/etc/nginx/sites-enabled/${DOMAIN}.conf"
+    [[ -L /etc/nginx/sites-enabled/default ]] && run_cmd rm -f /etc/nginx/sites-enabled/default
 
-    # Test and reload
+    if is_dry_run; then
+        print_info "[DRY RUN] Would run: nginx -t && systemctl reload nginx"
+        return 0
+    fi
+
     if nginx -t; then
-        systemctl reload nginx
-        print_success "Nginx configured successfully"
+        run_cmd systemctl reload nginx
+        print_success "Reverse proxy active for ${DOMAIN}"
     else
-        error_exit "Nginx configuration test failed"
+        error_exit "nginx -t failed; the reverse proxy was not activated"
     fi
 }
 
-# Configure SELinux
+# Configure SELinux booleans for a reverse-proxied WSGI app
 configure_selinux() {
-    if ! command_exists getenforce; then
+    local status
+    status="$(selinux_status)"
+    [[ "$status" == "Enforcing" || "$status" == "Permissive" ]] || {
+        print_debug "SELinux not active (${status}); nothing to configure"
         return 0
-    fi
-
-    local selinux_mode=$(getenforce)
-    if [[ "$selinux_mode" == "Disabled" ]]; then
-        return 0
-    fi
+    }
 
     print_header "Configuring SELinux"
 
-    # Allow Nginx to connect to network
-    setsebool -P httpd_can_network_connect 1
-    setsebool -P httpd_can_network_relay 1
-    setsebool -P httpd_read_user_content 1
+    # Proxying to the Gunicorn socket counts as a network operation under the
+    # targeted policy, and the socket itself lives outside the httpd content
+    # tree — both booleans are required or every request returns 502.
+    set_selinux_boolean httpd_can_network_connect on
+    set_selinux_boolean httpd_can_network_relay on
+    set_selinux_boolean httpd_read_user_content on
+    set_selinux_boolean httpd_enable_homedirs on
 
-    print_success "SELinux configured"
+    if command_exists restorecon; then
+        run_cmd restorecon -R "/home/${USERNAME}" 2>/dev/null || true
+    fi
+    print_success "SELinux booleans applied"
 }
 
-# Setup SSL
+# Obtain a Let's Encrypt certificate
 setup_ssl() {
-    if [[ "$ENABLE_SSL" != "yes" ]] || [[ "$INSTALL_NGINX" != "yes" ]]; then
-        return 0
-    fi
+    [[ "$ENABLE_SSL" == "yes" && "$INSTALL_NGINX" == "yes" ]] || return 0
 
-    print_header "Setting up SSL with Let's Encrypt"
+    print_header "Requesting a Let's Encrypt certificate"
 
-    # Install certbot
     if ! command_exists certbot; then
-        print_info "Installing certbot..."
-        case "$PKG_MGR" in
-            dnf|yum)
-                $PKG_MGR install -y certbot python3-certbot-nginx
+        case "$OS" in
+            rhel)
+                enable_epel || true
+                pkg_install certbot python3-certbot-nginx
                 ;;
-            apt)
-                apt-get install -y certbot python3-certbot-nginx
+            debian) pkg_install certbot python3-certbot-nginx ;;
+            *)
+                print_warning "No certbot package for ${OS_ID}; skipping TLS"
+                return 0
                 ;;
         esac
     fi
 
-    print_warning "SSL certificate requires domain DNS to be properly configured"
+    print_warning "${DOMAIN} must already resolve to this host and ports 80/443"
+    print_warning "must be reachable, or the HTTP-01 challenge will fail."
+    confirm "Request a certificate for ${DOMAIN} now?" "yes" || {
+        print_info "Skipping; run 'certbot --nginx -d ${DOMAIN}' when DNS is ready"
+        return 0
+    }
 
-    if confirm "Proceed with SSL certificate generation?" "no"; then
-        certbot --nginx -d "$DOMAIN" -d "www.$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email
-
-        if [ $? -eq 0 ]; then
-            print_success "SSL certificate installed"
-            systemctl enable certbot-renew.timer 2>/dev/null || true
-        else
-            print_warning "SSL certificate generation failed"
-        fi
+    if run_cmd certbot --nginx -d "$DOMAIN" -d "www.${DOMAIN}" \
+        --non-interactive --agree-tos --redirect --register-unsafely-without-email; then
+        print_success "Certificate issued; Nginx now terminates TLS"
+        has_systemd && { run_cmd systemctl enable --now certbot-renew.timer 2>/dev/null \
+            || run_cmd systemctl enable --now certbot.timer 2>/dev/null || true; }
+    else
+        print_warning "Certificate issuance failed; the site remains on plain HTTP"
     fi
 }
 
@@ -492,7 +643,8 @@ setup_ssl() {
 display_summary() {
     print_header "Installation Complete"
 
-    local ip_addr=$(hostname -I | awk '{print $1}')
+    local ip_addr
+    ip_addr="$(hostname -I | awk '{print $1}')"
     local user_home="/home/$USERNAME"
 
     print_success "Flask application installed successfully!"
@@ -537,7 +689,7 @@ display_summary() {
 
 # Main installation flow
 main() {
-    validate_domain_input
+    validate_inputs
     install_dependencies
     install_nginx
     create_app_user

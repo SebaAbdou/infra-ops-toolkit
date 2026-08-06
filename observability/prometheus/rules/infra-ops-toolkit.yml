@@ -1,0 +1,132 @@
+# Alerting and recording rules for metrics produced by
+# server_management/system_stats.sh.
+#
+# Thresholds here are deliberately conservative starting points. Tune them
+# against your own baseline before enabling paging — an alert that fires on a
+# healthy fleet trains people to ignore it.
+
+groups:
+  - name: infra-ops-toolkit.recording
+    interval: 30s
+    rules:
+      - record: instance:iot_memory_used:ratio
+        expr: iot_memory_used_bytes / iot_memory_total_bytes
+
+      - record: instance:iot_swap_used:ratio
+        expr: |
+          iot_swap_used_bytes / clamp_min(iot_swap_total_bytes, 1)
+
+      - record: instance:iot_load_per_cpu:ratio
+        expr: iot_load5 / clamp_min(iot_cpu_count, 1)
+
+  - name: infra-ops-toolkit.availability
+    rules:
+      - alert: IOTCollectorStale
+        # The timer runs every minute; ten minutes of silence means the unit
+        # failed, the timer was masked, or the host stopped reporting.
+        expr: time() - iot_scrape_timestamp_seconds > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Toolkit metrics are stale on {{ $labels.instance }}"
+          description: >-
+            The last successful collection was
+            {{ $value | humanizeDuration }} ago. Check
+            `systemctl status infra-ops-metrics.timer` on the host.
+
+      - alert: IOTSystemdUnitsFailed
+        expr: iot_services_failed > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} failed systemd unit(s) on {{ $labels.instance }}"
+          description: "Run `systemctl --failed` to identify them."
+
+  - name: infra-ops-toolkit.capacity
+    rules:
+      - alert: IOTDiskSpaceLow
+        expr: iot_filesystem_used_percent > 85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Filesystem {{ $labels.mountpoint }} is {{ $value }}% full on {{ $labels.instance }}"
+
+      - alert: IOTDiskSpaceCritical
+        expr: iot_filesystem_used_percent > 95
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Filesystem {{ $labels.mountpoint }} is {{ $value }}% full on {{ $labels.instance }}"
+          description: "Writes will start failing shortly. Free space now."
+
+      - alert: IOTInodeExhaustion
+        # Inodes run out independently of bytes; a directory full of tiny
+        # files fills the table while df still reports free space.
+        expr: iot_filesystem_inode_used_percent > 90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inode usage is {{ $value }}% on {{ $labels.instance }} ({{ $labels.mountpoint }})"
+
+      - alert: IOTMemoryPressure
+        expr: instance:iot_memory_used:ratio > 0.90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memory usage is above 90% on {{ $labels.instance }}"
+
+      - alert: IOTLoadSaturation
+        expr: instance:iot_load_per_cpu:ratio > 2
+        for: 20m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Run queue is {{ $value | printf \"%.1f\" }}x CPU count on {{ $labels.instance }}"
+          description: >-
+            Sustained load above 2x the logical CPU count means work is
+            queueing rather than running.
+
+  - name: infra-ops-toolkit.security
+    rules:
+      - alert: IOTSELinuxNotEnforcing
+        # Permissive mode logs denials but enforces nothing, which is the
+        # failure mode people forget to revert after debugging.
+        expr: iot_selinux_enforcing == 0 and on(instance) iot_build_info{os_id=~"rhel|rocky|almalinux|centos|fedora"}
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SELinux is not enforcing on {{ $labels.instance }} (status: {{ $labels.status }})"
+
+      - alert: IOTFirewallInactive
+        expr: iot_firewall_active == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No active host firewall on {{ $labels.instance }}"
+
+      - alert: IOTSecurityUpdatesPending
+        expr: iot_pending_updates > 0
+        for: 24h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value }} package update(s) pending on {{ $labels.instance }} for over 24h"
+
+      - alert: IOTRebootRequired
+        expr: iot_reboot_required == 1
+        for: 72h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.instance }} has needed a reboot for more than 3 days"
+          description: >-
+            Kernel or libc updates are installed but not running. The host is
+            still exposed to whatever those updates fixed.

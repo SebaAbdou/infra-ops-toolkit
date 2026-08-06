@@ -1,0 +1,12 @@
+---
+# Master hostname or IP. Required.
+salt_minion_master: ""
+
+salt_minion_id: "{{ ansible_facts['fqdn'] }}"
+salt_minion_version: latest
+
+# Pin the master's public key fingerprint (salt-key -F master on the master).
+# Without it, the first connection trusts whatever answers on 4506.
+salt_minion_master_fingerprint: ""
+
+salt_minion_start: true

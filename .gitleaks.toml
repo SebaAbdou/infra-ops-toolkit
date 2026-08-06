@@ -1,0 +1,18 @@
+title = "infra-ops-toolkit secret scanning"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documentation placeholders and test fixtures"
+paths = [
+  '''terraform/examples/.*/terraform\.tfvars\.example''',
+  '''tests/.*''',
+  '''docs/.*''',
+]
+regexes = [
+  # Documented placeholder keys, not real credentials.
+  '''ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI(Example|Test)''',
+  '''ci-placeholder-pw''',
+  '''correct horse battery staple''',
+]

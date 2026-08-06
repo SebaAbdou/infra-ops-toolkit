@@ -1,0 +1,39 @@
+[Unit]
+Description=infra-ops-toolkit system metrics collection
+Documentation=https://github.com/SebaAbdou/infra-ops-toolkit
+# Only meaningful when node_exporter is scraping the textfile directory.
+After=network.target
+
+[Service]
+Type=oneshot
+
+# The collector reads dmidecode, the audit log and systemd state, so it needs
+# root. Everything else is locked down.
+User=root
+Environment=OUTPUT_FORMAT=prometheus
+Environment=METRIC_PREFIX=iot
+Environment=TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector
+Environment=LOG_LEVEL=warn
+Environment=IOT_SYSLOG=false
+
+ExecStart=/opt/infra-ops-toolkit/server_management/system_stats.sh --textfile
+
+# A stuck curl or a hung dmidecode must never wedge the timer.
+TimeoutStartSec=60
+
+# --- sandboxing -----------------------------------------------------------
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/node_exporter/textfile_collector
+ProtectHome=read-only
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+---
+- name: Record toolkit revision
+  ansible.builtin.copy:
+    dest: /etc/infra-ops-toolkit-release
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      provisioned_by=ansible
+      toolkit_source={{ toolkit_source }}
+      toolkit_version={{ toolkit_version }}
+      install_path={{ toolkit_install_path }}
+      provisioned_at={{ ansible_date_time.iso8601 }}

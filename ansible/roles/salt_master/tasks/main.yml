@@ -1,0 +1,62 @@
+---
+# Install a Salt master from the Broadcom-hosted repositories via install_salt.sh.
+#
+# The role is a thin, idempotent wrapper: the installer script owns the logic,
+# and this role owns when it runs, what it is given, and how failure surfaces.
+
+- name: Run install_salt.sh
+  ansible.builtin.command:
+    argv: >-
+      {{ [toolkit_install_path ~ '/installation_scripts/install_salt.sh']
+         + ['--salt-version', salt_master_version]
+       + ([] if salt_master_install_minion else ['--no-minion'])
+       + ([] if salt_master_install_ssh else ['--no-ssh'])
+       + (['--with-api'] if salt_master_install_api else [])
+       + (['--with-cloud'] if salt_master_install_cloud else [])
+       + ([] if salt_master_configure_firewall else ['--no-firewall']) }}
+    creates: "/etc/salt/master.d/00-toolkit.conf"
+  environment: "{{ toolkit_env }}"
+  register: salt_master_installer_result
+  changed_when: salt_master_installer_result.rc == 0
+  # `creates` makes this a no-op on a converged host, so a non-zero return
+  # here always means the installer genuinely failed.
+  failed_when: salt_master_installer_result.rc != 0
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Show what the installer would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would run install_salt.sh
+      {{ (['--salt-version', salt_master_version]
+       + ([] if salt_master_install_minion else ['--no-minion'])
+       + ([] if salt_master_install_ssh else ['--no-ssh'])
+       + (['--with-api'] if salt_master_install_api else [])
+       + (['--with-cloud'] if salt_master_install_cloud else [])
+       + ([] if salt_master_configure_firewall else ['--no-firewall']) ) | join(' ') }}
+  when: ansible_check_mode
+
+- name: Ensure salt-master is enabled and running
+  ansible.builtin.systemd_service:
+    name: salt-master
+    state: started
+    enabled: true
+  when: not ansible_check_mode
+
+- name: Read the master public key fingerprint
+  ansible.builtin.command:
+    cmd: salt-key -F master
+  register: salt_master_fingerprint
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Publish the fingerprint for minion enrolment
+  ansible.builtin.set_fact:
+    # Minions should pin this with master_finger; without it the first
+    # connection is trust-on-first-use and spoofable on an untrusted network.
+    salt_master_pub_fingerprint: >-
+      {{ salt_master_fingerprint.stdout
+         | regex_search('master.pub:\\s*(\\S+)', '\\1')
+         | first | default('') }}
+  when: salt_master_fingerprint.stdout | default('') | length > 0

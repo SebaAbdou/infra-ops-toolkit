@@ -1,0 +1,9 @@
+---
+# latest, or a release train such as 3006 (LTS) / 3007 (STS) / 3007.1
+salt_master_version: latest
+
+salt_master_install_minion: true
+salt_master_install_ssh: true
+salt_master_install_api: false
+salt_master_install_cloud: false
+salt_master_configure_firewall: true

@@ -11,21 +11,22 @@ set -euo pipefail
 # Maintainer: Abdelwaheb Abderrahmene SEBA
 # Email: abdelwaheb.seba@gmail.com
 
-# Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
+# Standard preamble: exit/interrupt traps and a rich ERR backtrace.
+# These utilities deliberately do not require root.
+init_script "$@"
 
 # Configuration
 PASSWORD_COUNT="${1:-1}"
 PASSWORD_LENGTH="${2:-16}"
-PASSWORD_TYPE="${PASSWORD_TYPE:-alphanumeric}"  # alphanumeric, special, passphrase, pin
+PASSWORD_TYPE="${PASSWORD_TYPE:-alphanumeric}" # alphanumeric, special, passphrase, pin
 AVOID_AMBIGUOUS="${AVOID_AMBIGUOUS:-no}"
 SHOW_STRENGTH="${SHOW_STRENGTH:-yes}"
 COPY_TO_CLIPBOARD="${COPY_TO_CLIPBOARD:-no}"
-OUTPUT_FORMAT="${OUTPUT_FORMAT:-text}"  # text, csv, json
+OUTPUT_FORMAT="${OUTPUT_FORMAT:-text}" # text, csv, json
 
 print_header "Secure Password Generator"
 
@@ -82,9 +83,9 @@ generate_alphanumeric() {
 
     if [ "$AVOID_AMBIGUOUS" = "yes" ]; then
         # Avoid 0, O, 1, l, I
-        tr -dc 'a-km-zA-HJ-NP-Z2-9' < /dev/urandom | head -c "$length"
+        tr -dc 'a-km-zA-HJ-NP-Z2-9' </dev/urandom | head -c "$length"
     else
-        tr -dc "$charset" < /dev/urandom | head -c "$length"
+        tr -dc "$charset" </dev/urandom | head -c "$length"
     fi
 }
 
@@ -98,7 +99,7 @@ generate_special() {
         charset='A-HJ-NP-Za-km-z2-9!@#$%^&*()_+-=[]{}|;:,.<>?'
     fi
 
-    tr -dc "$charset" < /dev/urandom | head -c "$length"
+    tr -dc "$charset" </dev/urandom | head -c "$length"
 }
 
 # Generate passphrase (diceware-style)
@@ -131,8 +132,8 @@ generate_passphrase() {
         day dead deal death debate decade decide decision deep
         defense degree democrat democratic describe design despite detail
         determine develop development die difference different difficult
-        dinner direction director discover discuss disease do doctor
-        dog door down draw dream drive drop drug during each
+        dinner direction director discover discuss disease doctor domain
+        dog door down draw dream drive drop drug during eager
         early east easy eat economic economy edge education effect
         effort eight either election else employee end energy enjoy
         enough enter entire environment environmental equal especially
@@ -154,8 +155,9 @@ generate_passphrase() {
     )
 
     # Generate random words
-    for ((i=0; i<word_count; i++)); do
-        local idx=$((RANDOM % ${#wordlist[@]}))
+    for ((i = 0; i < word_count; i++)); do
+        local idx
+        idx="$((RANDOM % ${#wordlist[@]}))"
         words+=("${wordlist[$idx]}")
     done
 
@@ -167,7 +169,7 @@ generate_passphrase() {
 # Generate PIN
 generate_pin() {
     local length="$1"
-    tr -dc '0-9' < /dev/urandom | head -c "$length"
+    tr -dc '0-9' </dev/urandom | head -c "$length"
 }
 
 # Calculate password entropy
@@ -187,7 +189,7 @@ calculate_entropy() {
         charset_size=$((charset_size + 10))
     fi
     if [[ "$password" =~ [^a-zA-Z0-9] ]]; then
-        charset_size=$((charset_size + 32))  # Approximate special chars
+        charset_size=$((charset_size + 32)) # Approximate special chars
     fi
 
     # Entropy = log2(charset_size^length)
@@ -196,25 +198,26 @@ calculate_entropy() {
         echo "scale=2; $length * l($charset_size) / l(2)" | bc -l
     else
         # Approximate without bc
-        echo "$((length * 6))"  # Rough estimate
+        echo "$((length * 6))" # Rough estimate
     fi
 }
 
 # Assess password strength
 assess_strength() {
     local password="$1"
-    local entropy=$(calculate_entropy "$password")
+    local entropy
+    entropy="$(calculate_entropy "$password")"
     local strength=""
 
     # Entropy-based strength assessment
     if command_exists bc; then
-        if (( $(echo "$entropy < 28" | bc -l) )); then
+        if (($(echo "$entropy < 28" | bc -l))); then
             strength="Very Weak"
-        elif (( $(echo "$entropy < 36" | bc -l) )); then
+        elif (($(echo "$entropy < 36" | bc -l))); then
             strength="Weak"
-        elif (( $(echo "$entropy < 60" | bc -l) )); then
+        elif (($(echo "$entropy < 60" | bc -l))); then
             strength="Fair"
-        elif (( $(echo "$entropy < 128" | bc -l) )); then
+        elif (($(echo "$entropy < 128" | bc -l))); then
             strength="Strong"
         else
             strength="Very Strong"
@@ -290,12 +293,13 @@ output_text() {
 
     for i in "${!passwords[@]}"; do
         local password="${passwords[$i]}"
-        local strength=$(assess_strength "$password")
+        local strength
+        strength="$(assess_strength "$password")"
 
         if [ "$SHOW_STRENGTH" = "yes" ]; then
-            printf "%3d. %s  [%s]\n" $((i+1)) "$password" "$strength"
+            printf "%3d. %s  [%s]\n" $((i + 1)) "$password" "$strength"
         else
-            printf "%3d. %s\n" $((i+1)) "$password"
+            printf "%3d. %s\n" $((i + 1)) "$password"
         fi
     done
 }
@@ -307,11 +311,14 @@ output_csv() {
     echo "Number,Password,Strength,Entropy_Bits"
     for i in "${!passwords[@]}"; do
         local password="${passwords[$i]}"
-        local strength_full=$(assess_strength "$password")
-        local strength=$(echo "$strength_full" | cut -d'(' -f1 | xargs)
-        local entropy=$(echo "$strength_full" | grep -o '[0-9.]*' | head -1)
+        local strength_full
+        strength_full="$(assess_strength "$password")"
+        local strength
+        strength="$(echo "$strength_full" | cut -d'(' -f1 | xargs)"
+        local entropy
+        entropy="$(echo "$strength_full" | grep -o '[0-9.]*' | head -1)"
 
-        printf "%d,%s,%s,%s\n" $((i+1)) "$password" "$strength" "$entropy"
+        printf "%d,%s,%s,%s\n" $((i + 1)) "$password" "$strength" "$entropy"
     done
 }
 
@@ -324,16 +331,19 @@ output_json() {
 
     for i in "${!passwords[@]}"; do
         local password="${passwords[$i]}"
-        local strength_full=$(assess_strength "$password")
-        local strength=$(echo "$strength_full" | cut -d'(' -f1 | xargs)
-        local entropy=$(echo "$strength_full" | grep -o '[0-9.]*' | head -1)
+        local strength_full
+        strength_full="$(assess_strength "$password")"
+        local strength
+        strength="$(echo "$strength_full" | cut -d'(' -f1 | xargs)"
+        local entropy
+        entropy="$(echo "$strength_full" | grep -o '[0-9.]*' | head -1)"
 
         echo "    {"
-        echo "      \"number\": $((i+1)),"
+        echo "      \"number\": $((i + 1)),"
         echo "      \"password\": \"$password\","
         echo "      \"strength\": \"$strength\","
         echo "      \"entropy_bits\": $entropy"
-        if [ $i -lt $((${#passwords[@]} - 1)) ]; then
+        if ((i < ${#passwords[@]} - 1)); then
             echo "    },"
         else
             echo "    }"
@@ -353,7 +363,7 @@ main() {
 
     # Generate passwords
     local passwords=()
-    for ((i=0; i<PASSWORD_COUNT; i++)); do
+    for ((i = 0; i < PASSWORD_COUNT; i++)); do
         passwords+=("$(generate_password)")
     done
 
@@ -365,7 +375,7 @@ main() {
         json)
             output_json passwords
             ;;
-        text|*)
+        text | *)
             output_text passwords
             ;;
     esac

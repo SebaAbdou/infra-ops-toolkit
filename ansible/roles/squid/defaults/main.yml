@@ -1,0 +1,15 @@
+---
+squid_port: 3128
+
+# forward | transparent | reverse
+squid_mode: forward
+
+# CIDR allowed to use the proxy. Leave empty and the installer falls back to
+# RFC 1918 ranges — never leave a proxy reachable from the internet.
+squid_allowed_network: ""
+
+squid_backend_host: 127.0.0.1
+squid_backend_port: 80
+squid_enable_cache: true
+squid_cache_size_mb: 1024
+squid_configure_firewall: true

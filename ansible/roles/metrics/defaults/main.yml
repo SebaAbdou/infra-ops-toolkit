@@ -1,0 +1,21 @@
+---
+# node_exporter textfile collector directory. Must match the exporter's
+# --collector.textfile.directory flag or the .prom file is never scraped.
+metrics_textfile_dir: /var/lib/node_exporter/textfile_collector
+
+# Prometheus metric namespace.
+metrics_prefix: iot
+
+# How often the collector runs.
+metrics_interval: 1min
+
+# Spread collection across the fleet so every host does not hit dmidecode and
+# the package database on the same second.
+metrics_randomized_delay: 15s
+
+# Optional Pushgateway target for hosts Prometheus cannot scrape directly.
+metrics_pushgateway_url: ""
+metrics_push_job: infra_ops_toolkit
+
+# Install node_exporter from the distribution archive.
+metrics_install_node_exporter: false

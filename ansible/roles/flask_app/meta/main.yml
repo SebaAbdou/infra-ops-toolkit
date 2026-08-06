@@ -1,0 +1,24 @@
+---
+galaxy_info:
+  role_name: flask_app
+  namespace: sebaabdou
+  author: Abdelwaheb Abderrahmene SEBA
+  description: Deploy a Flask application behind Gunicorn and Nginx via install_flask.sh.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: EL
+      versions: ["9", "10"]
+    - name: Fedora
+      versions: ["all"]
+    - name: Ubuntu
+      versions: ["jammy", "noble"]
+    - name: Debian
+      versions: ["bookworm", "trixie"]
+  galaxy_tags:
+    - web
+    - flask
+    - python
+
+dependencies:
+  - role: toolkit

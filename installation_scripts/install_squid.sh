@@ -3,42 +3,136 @@ set -euo pipefail
 
 #################################################
 #                                               #
-#     Install Squid caching proxy server        #
-#     Multi-OS support with configuration       #
+#   Squid caching proxy installer               #
+#   forward / transparent / reverse modes       #
 #                                               #
 #################################################
-# Author: Abdelwaheb Abderrahmene SEBA
+# Author:     Abdelwaheb Abderrahmene SEBA
 # Maintainer: Abdelwaheb Abderrahmene SEBA
-# Email: abdelwaheb.seba@gmail.com
+# Email:      abdelwaheb.seba@gmail.com
 
-# Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
-require_root
-
-# Configuration
 SQUID_PORT="${SQUID_PORT:-3128}"
-SQUID_MODE="${SQUID_MODE:-forward}"  # forward, transparent, or reverse
-ALLOWED_NETWORK="${ALLOWED_NETWORK:-}"  # e.g., 192.168.1.0/24
+SQUID_MODE="${SQUID_MODE:-forward}"    # forward | transparent | reverse
+ALLOWED_NETWORK="${ALLOWED_NETWORK:-}" # e.g. 10.0.0.0/8
+BACKEND_HOST="${BACKEND_HOST:-127.0.0.1}"
+BACKEND_PORT="${BACKEND_PORT:-80}"
 ENABLE_CACHE="${ENABLE_CACHE:-yes}"
-CACHE_SIZE="${CACHE_SIZE:-1024}"  # MB
+CACHE_SIZE="${CACHE_SIZE:-1024}" # MB
+CONFIGURE_FIREWALL="${CONFIGURE_FIREWALL:-yes}"
+SQUID_CONF_DIR="/etc/squid"
 
-print_header "Squid Proxy Server Installer"
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
 
-# Detect OS
-OS=$(detect_os)
-PKG_MGR=$(get_package_manager)
+Install and configure Squid as a forward, transparent or reverse proxy.
 
-print_info "Detected OS: $OS"
-print_info "Package manager: $PKG_MGR"
-print_info "Squid port: $SQUID_PORT"
-print_info "Proxy mode: $SQUID_MODE"
-print_info "Enable cache: $ENABLE_CACHE"
-[ "$ENABLE_CACHE" = "yes" ] && print_info "Cache size: ${CACHE_SIZE}MB"
-echo
+Options:
+  -p, --port PORT         Listen port (default: 3128)
+  -m, --mode MODE         forward (default), transparent, or reverse
+  -n, --network CIDR      Client network allowed to use the proxy, e.g. 10.0.0.0/8
+      --backend HOST      Origin host for --mode reverse (default: 127.0.0.1)
+      --backend-port PORT Origin port for --mode reverse (default: 80)
+      --cache-size MB     On-disk cache size in MB (default: 1024)
+      --no-cache          Run as a non-caching proxy
+      --no-firewall       Leave the host firewall alone
+      --dry-run           Print every change without applying it
+  -h, --help              Show this help
+
+Open proxies are abused within hours of being reachable from the internet.
+Always pass --network with the smallest CIDR that covers your clients; the
+generated ACL denies everything else.
+
+Examples:
+  sudo $(basename "$0") --network 10.0.0.0/8
+  sudo $(basename "$0") --mode transparent --port 3129 --network 192.168.1.0/24
+  sudo $(basename "$0") --mode reverse --backend 10.0.0.20 --backend-port 8080
+EOF
+}
+
+while (($#)); do
+    case "$1" in
+        -p | --port)
+            SQUID_PORT="${2:?}"
+            shift 2
+            ;;
+        -m | --mode)
+            SQUID_MODE="${2:?}"
+            shift 2
+            ;;
+        -n | --network)
+            ALLOWED_NETWORK="${2:?}"
+            shift 2
+            ;;
+        --backend)
+            BACKEND_HOST="${2:?}"
+            shift 2
+            ;;
+        --backend-port)
+            BACKEND_PORT="${2:?}"
+            shift 2
+            ;;
+        --cache-size)
+            CACHE_SIZE="${2:?}"
+            shift 2
+            ;;
+        --no-cache)
+            ENABLE_CACHE=no
+            shift
+            ;;
+        --no-firewall)
+            CONFIGURE_FIREWALL=no
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=true
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            print_error "Unknown option: $1"
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+init_script --root --check-os
+OS="$(detect_os)"
+
+validate_port "$SQUID_PORT" || exit 2
+case "$SQUID_MODE" in
+    forward | transparent | reverse) ;;
+    *) error_exit "Invalid --mode '${SQUID_MODE}' (expected forward, transparent or reverse)" 2 ;;
+esac
+[[ -n "$ALLOWED_NETWORK" ]] && { validate_cidr "$ALLOWED_NETWORK" || exit 2; }
+[[ "$SQUID_MODE" == "reverse" ]] && { validate_port "$BACKEND_PORT" || exit 2; }
+[[ "$CACHE_SIZE" =~ ^[0-9]+$ ]] || error_exit "Invalid --cache-size: ${CACHE_SIZE}" 2
+
+print_header "Squid Proxy Installer"
+print_info "Platform : $(detect_os_pretty) [$(detect_arch)]"
+print_info "Mode     : ${SQUID_MODE}"
+print_info "Port     : ${SQUID_PORT}"
+print_info "Cache    : ${ENABLE_CACHE}$([[ $ENABLE_CACHE == yes ]] && echo " (${CACHE_SIZE} MB)")"
+if [[ -n "$ALLOWED_NETWORK" ]]; then
+    print_info "Clients  : ${ALLOWED_NETWORK}"
+else
+    print_warning "No --network given: the ACL will fall back to RFC 1918 ranges only."
+fi
+if is_dry_run; then
+    print_warning "DRY RUN — no changes will be applied"
+    # Render the generated squid.conf into a scratch directory so the run can
+    # be inspected without writing under /etc.
+    SQUID_CONF_DIR="$(make_temp_dir)"
+    print_info "Configuration will be rendered to ${SQUID_CONF_DIR} for inspection"
+fi
 
 # Install Squid
 install_squid() {
@@ -46,27 +140,21 @@ install_squid() {
 
     case "$OS" in
         rhel)
-            case "$PKG_MGR" in
-                dnf)
-                    # EPEL not always needed on RHEL 9+, but include for safety
-                    dnf install -y epel-release 2>/dev/null || true
-                    dnf install -y squid
-                    ;;
-                yum)
-                    yum install -y epel-release
-                    yum install -y squid
-                    ;;
-            esac
+            # squid is in AppStream on RHEL 9/10; EPEL is only a fallback for
+            # rebuilds that ship a trimmed AppStream.
+            pkg_install squid || { enable_epel && pkg_install squid; } \
+                || error_exit "Squid is not available in the configured repositories"
             ;;
         debian)
-            apt-get update
-            apt-get install -y squid
+            pkg_refresh
+            pkg_install squid
             ;;
-        *)
-            error_exit "Unsupported OS: $OS"
-            ;;
+        suse) pkg_install squid ;;
+        arch) pkg_install squid ;;
+        *) error_exit "No Squid package path for $(detect_os_id)" ;;
     esac
 
+    is_dry_run || print_info "Installed: $(squid -v 2>/dev/null | head -1)"
     print_success "Squid installed"
 }
 
@@ -74,7 +162,7 @@ install_squid() {
 backup_configuration() {
     print_header "Backing up Squid configuration"
 
-    local config_file="/etc/squid/squid.conf"
+    local config_file="${SQUID_CONF_DIR}/squid.conf"
 
     if [ -f "$config_file" ]; then
         cp "$config_file" "${config_file}.bak-$(date +%Y%m%d-%H%M%S)"
@@ -86,7 +174,7 @@ backup_configuration() {
 configure_squid() {
     print_header "Configuring Squid"
 
-    local config_file="/etc/squid/squid.conf"
+    local config_file="${SQUID_CONF_DIR}/squid.conf"
 
     # Create configuration based on mode
     case "$SQUID_MODE" in
@@ -105,8 +193,9 @@ configure_squid() {
     esac
 
     # Create blocked sites file
-    touch /etc/squid/blocked_sites
-    print_info "Created /etc/squid/blocked_sites for site blocking"
+    run_cmd install -d -m 0755 "${SQUID_CONF_DIR}"
+    run_cmd touch "${SQUID_CONF_DIR}/blocked_sites"
+    print_info "Created ${SQUID_CONF_DIR}/blocked_sites for site blocking"
 
     print_success "Squid configured"
 }
@@ -115,9 +204,9 @@ configure_squid() {
 configure_forward_proxy() {
     print_info "Configuring forward proxy..."
 
-    local config_file="/etc/squid/squid.conf"
+    local config_file="${SQUID_CONF_DIR}/squid.conf"
 
-    cat > "$config_file" <<EOF
+    cat >"$config_file" <<EOF
 # Squid Forward Proxy Configuration
 # Generated by install_squid.sh
 
@@ -140,7 +229,7 @@ acl Safe_ports port 777         # multiling http
 acl CONNECT method CONNECT
 
 # Blocked sites
-acl blocked_sites dstdomain "/etc/squid/blocked_sites"
+acl blocked_sites dstdomain "${SQUID_CONF_DIR}/blocked_sites"
 http_access deny blocked_sites
 
 # Deny requests to certain unsafe ports
@@ -157,7 +246,7 @@ EOF
 
     # Add network ACL if specified
     if [ -n "$ALLOWED_NETWORK" ]; then
-        cat >> "$config_file" <<EOF
+        cat >>"$config_file" <<EOF
 # Allow access from specific network
 acl localnet src $ALLOWED_NETWORK
 http_access allow localnet
@@ -165,7 +254,7 @@ http_access allow localnet
 EOF
         print_info "Allowed network: $ALLOWED_NETWORK"
     else
-        cat >> "$config_file" <<EOF
+        cat >>"$config_file" <<EOF
 # Allow access from local network (adjust as needed)
 acl localnet src 10.0.0.0/8     # RFC1918 possible internal network
 acl localnet src 172.16.0.0/12  # RFC1918 possible internal network
@@ -174,10 +263,10 @@ http_access allow localnet
 
 EOF
         print_warning "No specific network configured. Allowing RFC1918 private networks."
-        print_warning "Edit /etc/squid/squid.conf to restrict access to your network."
+        print_warning "Edit ${SQUID_CONF_DIR}/squid.conf to restrict access to your network."
     fi
 
-    cat >> "$config_file" <<EOF
+    cat >>"$config_file" <<EOF
 # Allow localhost
 http_access allow localhost
 
@@ -188,7 +277,7 @@ EOF
 
     # Add caching configuration
     if [ "$ENABLE_CACHE" = "yes" ]; then
-        cat >> "$config_file" <<EOF
+        cat >>"$config_file" <<EOF
 # Caching configuration
 cache_dir ufs /var/spool/squid $CACHE_SIZE 16 256
 cache_mem 256 MB
@@ -197,14 +286,14 @@ minimum_object_size 0 KB
 
 EOF
     else
-        cat >> "$config_file" <<EOF
+        cat >>"$config_file" <<EOF
 # Caching disabled
 cache deny all
 
 EOF
     fi
 
-    cat >> "$config_file" <<EOF
+    cat >>"$config_file" <<EOF
 # Leave coredumps in the first cache dir
 coredump_dir /var/spool/squid
 
@@ -227,9 +316,9 @@ EOF
 configure_transparent_proxy() {
     print_info "Configuring transparent proxy..."
 
-    local config_file="/etc/squid/squid.conf"
+    local config_file="${SQUID_CONF_DIR}/squid.conf"
 
-    cat > "$config_file" <<EOF
+    cat >"$config_file" <<EOF
 # Squid Transparent Proxy Configuration
 # Generated by install_squid.sh
 
@@ -245,7 +334,7 @@ acl Safe_ports port 1025-65535
 acl CONNECT method CONNECT
 
 # Blocked sites
-acl blocked_sites dstdomain "/etc/squid/blocked_sites"
+acl blocked_sites dstdomain "${SQUID_CONF_DIR}/blocked_sites"
 http_access deny blocked_sites
 
 http_access deny !Safe_ports
@@ -261,21 +350,21 @@ EOF
 
     # Add caching configuration
     if [ "$ENABLE_CACHE" = "yes" ]; then
-        cat >> "$config_file" <<EOF
+        cat >>"$config_file" <<EOF
 # Caching configuration
 cache_dir ufs /var/spool/squid $CACHE_SIZE 16 256
 cache_mem 256 MB
 
 EOF
     else
-        cat >> "$config_file" <<EOF
+        cat >>"$config_file" <<EOF
 # Caching disabled
 cache deny all
 
 EOF
     fi
 
-    cat >> "$config_file" <<EOF
+    cat >>"$config_file" <<EOF
 coredump_dir /var/spool/squid
 
 refresh_pattern ^ftp:           1440    20%     10080
@@ -289,18 +378,23 @@ cache_log /var/log/squid/cache.log
 visible_hostname $(hostname)
 EOF
 
-    print_warning "Transparent proxy requires iptables rules to redirect traffic to port $SQUID_PORT"
+    print_warning "Transparent mode needs a NAT redirect. Every current distribution"
+    print_warning "uses nftables as the packet-filter backend; the iptables binaries are"
+    print_warning "thin nft-compatibility shims where they exist at all. Use:"
+    print_warning "  nft add table ip nat"
+    print_warning "  nft 'add chain ip nat prerouting { type nat hook prerouting priority -100 ; }'"
+    print_warning "  nft add rule ip nat prerouting iifname \"\$IFACE\" tcp dport 80 redirect to :${SQUID_PORT}"
 }
 
 # Configure reverse proxy
 configure_reverse_proxy() {
     print_info "Configuring reverse proxy (basic)..."
 
-    local config_file="/etc/squid/squid.conf"
+    local config_file="${SQUID_CONF_DIR}/squid.conf"
     local backend_host="${BACKEND_HOST:-127.0.0.1}"
     local backend_port="${BACKEND_PORT:-80}"
 
-    cat > "$config_file" <<EOF
+    cat >"$config_file" <<EOF
 # Squid Reverse Proxy Configuration
 # Generated by install_squid.sh
 
@@ -339,53 +433,41 @@ initialize_cache() {
     print_header "Initializing cache directories"
 
     # Create cache directories
-    squid -z
+    is_dry_run || run_cmd squid -z
 
     print_success "Cache directories initialized"
 }
 
 # Configure firewall
 configure_firewall() {
-    print_header "Configuring firewall"
-
-    if command_exists firewall-cmd; then
-        # firewalld (RHEL-based)
-        if [ "$SQUID_PORT" = "3128" ]; then
-            firewall-cmd --permanent --add-service=squid
-        else
-            firewall-cmd --permanent --add-port=${SQUID_PORT}/tcp
-        fi
-        firewall-cmd --reload
-        print_success "Firewall configured (firewalld)"
-    elif command_exists ufw; then
-        # ufw (Debian-based)
-        ufw allow ${SQUID_PORT}/tcp
-        print_success "Firewall configured (ufw)"
-    else
-        print_warning "No supported firewall found"
-        print_info "Manually open port ${SQUID_PORT}/tcp if using a firewall"
-    fi
+    [[ "$CONFIGURE_FIREWALL" == "yes" ]] || {
+        print_info "Skipping firewall configuration"
+        return 0
+    }
+    print_header "Configuring the firewall"
+    open_firewall_port "$SQUID_PORT" tcp || print_warning "Could not open ${SQUID_PORT}/tcp"
 }
 
 # Start Squid service
 start_squid() {
     print_header "Starting Squid service"
 
-    # Test configuration
-    print_info "Testing Squid configuration..."
-    if squid -k parse; then
+    # Parse the config before restarting: a syntax error here is far cheaper
+    # to see now than as a failed unit after the proxy has already stopped.
+    if is_dry_run; then
+        print_info "[DRY RUN] Would run: squid -k parse"
+    elif squid -k parse; then
         print_success "Configuration test passed"
     else
-        error_exit "Configuration test failed"
+        error_exit "squid -k parse failed; the service was not started"
     fi
 
     # Enable and start service
-    systemctl enable squid
-    systemctl start squid
+    start_and_enable squid
 
     # Verify service is running
     sleep 2
-    if systemctl is-active --quiet squid; then
+    if is_dry_run || service_is_active squid; then
         print_success "Squid service started successfully"
     else
         error_exit "Squid service failed to start"
@@ -396,7 +478,8 @@ start_squid() {
 display_summary() {
     print_header "Installation Complete"
 
-    local ip_addr=$(hostname -I | awk '{print $1}')
+    local ip_addr
+    ip_addr="$(hostname -I | awk '{print $1}')"
 
     print_success "Squid proxy server installed successfully!"
     echo
@@ -410,8 +493,8 @@ display_summary() {
     echo
 
     print_info "Configuration Files:"
-    print_info "  Main config: /etc/squid/squid.conf"
-    print_info "  Blocked sites: /etc/squid/blocked_sites"
+    print_info "  Main config: ${SQUID_CONF_DIR}/squid.conf"
+    print_info "  Blocked sites: ${SQUID_CONF_DIR}/blocked_sites"
     print_info "  Access log: /var/log/squid/access.log"
     print_info "  Cache log: /var/log/squid/cache.log"
     echo
@@ -433,7 +516,7 @@ display_summary() {
     echo
 
     print_info "Block Websites:"
-    print_info "  echo '.example.com' >> /etc/squid/blocked_sites"
+    print_info "  echo '.example.com' >> ${SQUID_CONF_DIR}/blocked_sites"
     print_info "  systemctl reload squid"
     echo
 
@@ -444,9 +527,16 @@ display_summary() {
             print_info "  Set this in browser or system proxy settings"
             ;;
         transparent)
-            print_info "Transparent Proxy Setup:"
-            print_info "  Configure iptables to redirect port 80 to ${SQUID_PORT}:"
-            print_info "  iptables -t nat -A PREROUTING -i eth0 -p tcp --dport 80 -j REDIRECT --to-port ${SQUID_PORT}"
+            print_info "Transparent proxy — add the NAT redirect with nftables:"
+            print_info "  nft add table ip nat"
+            print_info "  nft 'add chain ip nat prerouting { type nat hook prerouting priority -100 ; }'"
+            print_info "  nft add rule ip nat prerouting iifname \"$(get_primary_interface 2>/dev/null || echo eth0)\" \\"
+            print_info "      tcp dport 80 redirect to :${SQUID_PORT}"
+            print_info "  nft list ruleset > /etc/nftables.conf   # persist"
+            print_info ""
+            print_info "Transparent interception cannot see inside TLS, so port 443 traffic"
+            print_info "passes through unfiltered unless you deploy a CA and enable ssl-bump,"
+            print_info "which every client must then be configured to trust."
             ;;
         reverse)
             print_info "Reverse Proxy:"

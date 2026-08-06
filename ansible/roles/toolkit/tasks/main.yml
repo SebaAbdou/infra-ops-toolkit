@@ -1,0 +1,116 @@
+---
+# Deploys the toolkit onto a managed host. Every other role in this collection
+# depends on this one, so the scripts are guaranteed to be present and
+# executable before an installer role runs.
+
+- name: Assert the target platform is supported
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] in ['RedHat', 'Debian', 'Suse']
+      - ansible_facts['distribution_major_version'] | int > 0
+    fail_msg: >-
+      infra-ops-toolkit supports RHEL-family 9+, Fedora 41+, Ubuntu 22.04+ and
+      Debian 12+. Detected {{ ansible_facts['distribution'] }}
+      {{ ansible_facts['distribution_version'] }}.
+    quiet: true
+
+- name: Warn on end-of-life releases
+  ansible.builtin.debug:
+    msg: >-
+      {{ ansible_facts['distribution'] }}
+      {{ ansible_facts['distribution_version'] }} is older than the versions
+      this toolkit is tested against. Set toolkit_allow_unsupported=true to
+      silence this, but expect package names to drift.
+  when:
+    - not toolkit_allow_unsupported
+    - >-
+      (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['distribution_major_version'] | int < 22) or
+      (ansible_facts['distribution'] == 'Debian' and ansible_facts['distribution_major_version'] | int < 12) or
+      (ansible_facts['os_family'] == 'RedHat' and
+       ansible_facts['distribution'] != 'Fedora' and
+       ansible_facts['distribution_major_version'] | int < 9)
+
+- name: Install the toolkit's runtime dependencies
+  ansible.builtin.package:
+    name: "{{ toolkit_dependencies }}"
+    state: present
+  register: toolkit_deps
+  retries: 3
+  delay: 5
+  until: toolkit_deps is succeeded
+  # An operator may legitimately manage these out of band (a golden image, a
+  # separate base role); an empty list must then be a no-op, not an error.
+  when: toolkit_dependencies | length > 0
+
+- name: Create the toolkit directory
+  ansible.builtin.file:
+    path: "{{ toolkit_install_path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy the toolkit from the control node
+  ansible.builtin.copy:
+    # Copying from the control node keeps managed hosts off the network and
+    # guarantees they run exactly the revision the operator has checked out.
+    src: "{{ toolkit_source_dir }}/{{ item }}/"
+    dest: "{{ toolkit_install_path }}/{{ item }}/"
+    owner: root
+    group: root
+    mode: "0755"
+    directory_mode: "0755"
+  loop: "{{ toolkit_components }}"
+  when: toolkit_source == 'control_node'
+  notify: Record toolkit revision
+
+- name: Deploy the toolkit from Git
+  ansible.builtin.git:
+    repo: "{{ toolkit_repo }}"
+    dest: "{{ toolkit_install_path }}"
+    version: "{{ toolkit_version }}"
+    depth: 1
+    force: true
+  when: toolkit_source == 'git'
+  notify: Record toolkit revision
+
+- name: Ensure every script is executable
+  ansible.builtin.file:
+    path: "{{ toolkit_install_path }}/{{ item }}"
+    mode: "0755"
+  loop: "{{ toolkit_components }}"
+  loop_control:
+    label: "{{ item }}"
+  when: toolkit_source == 'git'
+
+- name: Verify the shared library loads on the target
+  ansible.builtin.command:
+    cmd: >-
+      bash -c 'source {{ toolkit_install_path }}/lib/common.sh
+      && printf "%s %s %s" "$IOT_VERSION" "$(detect_os)" "$(get_package_manager)"'
+  register: toolkit_selfcheck
+  changed_when: false
+  # A library that will not source means every downstream role fails with a
+  # confusing error; catch it here where the message is clear.
+  failed_when: toolkit_selfcheck.rc != 0
+
+- name: Report the detected platform
+  ansible.builtin.debug:
+    msg: >-
+      infra-ops-toolkit {{ toolkit_selfcheck.stdout.split()[0] }} ready on
+      {{ ansible_facts['distribution'] }}
+      {{ ansible_facts['distribution_version'] }}
+      (family={{ toolkit_selfcheck.stdout.split()[1] }},
+      pkg={{ toolkit_selfcheck.stdout.split()[2] }})
+  when: toolkit_selfcheck.stdout | length > 0
+
+- name: Add the toolkit to the system PATH
+  ansible.builtin.copy:
+    dest: /etc/profile.d/infra-ops-toolkit.sh
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by the infra-ops-toolkit Ansible role
+      export PATH="{{ toolkit_install_path }}/utilities:{{ toolkit_install_path }}/server_management:$PATH"
+  when: toolkit_add_to_path

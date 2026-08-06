@@ -1,0 +1,82 @@
+---
+# Install a Jenkins controller with a supported JDK via install_jenkins.sh.
+#
+# The role is a thin, idempotent wrapper: the installer script owns the logic,
+# and this role owns when it runs, what it is given, and how failure surfaces.
+
+- name: Validate role variables
+  block:
+    - name: Assert the Java version meets the Jenkins floor
+      ansible.builtin.assert:
+        that: jenkins_java_version | int >= 21
+        fail_msg: >-
+          Jenkins LTS 2.555.1 and later refuse to start on Java 17. Set
+          jenkins_java_version to 21 or newer.
+        quiet: true
+
+    - name: Assert the channel is valid
+      ansible.builtin.assert:
+        that: jenkins_channel in ['lts', 'weekly']
+        fail_msg: "jenkins_channel must be lts or weekly."
+        quiet: true
+
+- name: Run install_jenkins.sh
+  ansible.builtin.command:
+    argv: >-
+      {{ [toolkit_install_path ~ '/installation_scripts/install_jenkins.sh']
+         + ['--channel', jenkins_channel, '--port', jenkins_port | string,
+          '--java', jenkins_java_version | string]
+       + (['--heap', jenkins_heap] if jenkins_heap | length > 0 else [])
+       + (['--skip-wizard'] if jenkins_skip_setup_wizard else [])
+       + ([] if jenkins_configure_firewall else ['--no-firewall']) }}
+    creates: "{{ jenkins_home }}/config.xml"
+  environment: "{{ toolkit_env }}"
+  register: jenkins_installer_result
+  changed_when: jenkins_installer_result.rc == 0
+  # `creates` makes this a no-op on a converged host, so a non-zero return
+  # here always means the installer genuinely failed.
+  failed_when: jenkins_installer_result.rc != 0
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Show what the installer would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would run install_jenkins.sh
+      {{ (['--channel', jenkins_channel, '--port', jenkins_port | string,
+          '--java', jenkins_java_version | string]
+       + (['--heap', jenkins_heap] if jenkins_heap | length > 0 else [])
+       + (['--skip-wizard'] if jenkins_skip_setup_wizard else [])
+       + ([] if jenkins_configure_firewall else ['--no-firewall']) ) | join(' ') }}
+  when: ansible_check_mode
+
+- name: Ensure jenkins is enabled and running
+  ansible.builtin.systemd_service:
+    name: jenkins
+    state: started
+    enabled: true
+  when: not ansible_check_mode
+
+- name: Wait for the Jenkins controller to accept connections
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ jenkins_port }}"
+    timeout: "{{ jenkins_startup_timeout }}"
+  when: not ansible_check_mode
+
+- name: Read the initial admin password
+  ansible.builtin.slurp:
+    src: "{{ jenkins_home }}/secrets/initialAdminPassword"
+  register: jenkins_initial_password
+  failed_when: false
+  no_log: true
+  when: not (jenkins_skip_setup_wizard | bool)
+
+- name: Report how to unlock the controller
+  ansible.builtin.debug:
+    msg: >-
+      Jenkins is up on http://{{ ansible_facts['default_ipv4']['address'] | default('localhost') }}:{{ jenkins_port }}.
+      Unlock it with the password in {{ jenkins_home }}/secrets/initialAdminPassword.
+  when:
+    - not (jenkins_skip_setup_wizard | bool)
+    - jenkins_initial_password.content is defined

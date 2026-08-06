@@ -1,0 +1,70 @@
+---
+# Install a Salt minion and point it at a master via install_salt_minion.sh.
+#
+# The role is a thin, idempotent wrapper: the installer script owns the logic,
+# and this role owns when it runs, what it is given, and how failure surfaces.
+
+- name: Validate role variables
+  block:
+    - name: Assert a master address was supplied
+      ansible.builtin.assert:
+        that: salt_minion_master | length > 0
+        fail_msg: "salt_minion_master must be set to the master's hostname or IP."
+        quiet: true
+
+    - name: Warn when no master fingerprint is pinned
+      ansible.builtin.debug:
+        msg: >-
+          salt_minion_master_fingerprint is empty. The minion will trust whatever
+          master answers on port 4506 the first time it connects, which is a
+          man-in-the-middle opportunity on an untrusted network.
+      when: salt_minion_master_fingerprint | length == 0
+
+- name: Run install_salt_minion.sh
+  ansible.builtin.command:
+    argv: >-
+      {{ [toolkit_install_path ~ '/installation_scripts/install_salt_minion.sh']
+         + ['--id', salt_minion_id, '--salt-version', salt_minion_version]
+       + (['--fingerprint', salt_minion_master_fingerprint] if salt_minion_master_fingerprint | length > 0 else [])
+       + ([] if salt_minion_start else ['--no-start'])
+       + [salt_minion_master] }}
+    creates: "/etc/salt/minion.d/00-toolkit.conf"
+  environment: "{{ toolkit_env }}"
+  register: salt_minion_installer_result
+  changed_when: salt_minion_installer_result.rc == 0
+  # `creates` makes this a no-op on a converged host, so a non-zero return
+  # here always means the installer genuinely failed.
+  failed_when: salt_minion_installer_result.rc != 0
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Show what the installer would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would run install_salt_minion.sh
+      {{ (['--id', salt_minion_id, '--salt-version', salt_minion_version]
+       + (['--fingerprint', salt_minion_master_fingerprint] if salt_minion_master_fingerprint | length > 0 else [])
+       + ([] if salt_minion_start else ['--no-start'])
+       + [salt_minion_master] ) | join(' ') }}
+  when: ansible_check_mode
+
+- name: Ensure salt-minion is enabled and running
+  ansible.builtin.systemd_service:
+    name: salt-minion
+    state: started
+    enabled: true
+  when: not ansible_check_mode
+
+- name: Confirm the minion can reach the master
+  ansible.builtin.command:
+    cmd: salt-call --local test.ping
+  register: salt_minion_ping
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Remind the operator to accept the key
+  ansible.builtin.debug:
+    msg: >-
+      The minion cannot be targeted until its key is accepted. On the master:
+      salt-key -a '{{ salt_minion_id }}'

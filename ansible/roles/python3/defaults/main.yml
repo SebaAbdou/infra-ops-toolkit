@@ -1,0 +1,13 @@
+---
+# Only used for source builds; package installs take whatever the distro ships.
+python3_version: 3.13.7
+
+# auto | package | source
+python3_method: auto
+python3_prefix: /usr/local
+
+# Symlink python3 in the prefix to the built interpreter. Off by default:
+# shadowing the system python3 breaks dnf, firewalld and cloud-init.
+python3_make_default: false
+
+python3_install_pipx: true

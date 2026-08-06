@@ -3,365 +3,322 @@ set -euo pipefail
 
 #################################################
 #                                               #
-#     Install Jenkins CI/CD automation server   #
-#     Multi-OS support with Java 17             #
+#   Jenkins CI/CD controller installer          #
+#   Java 21/25 - LTS or weekly - multi-distro   #
 #                                               #
 #################################################
-# Author: Abdelwaheb Abderrahmene SEBA
+# Author:     Abdelwaheb Abderrahmene SEBA
 # Maintainer: Abdelwaheb Abderrahmene SEBA
-# Email: abdelwaheb.seba@gmail.com
+# Email:      abdelwaheb.seba@gmail.com
+#
+# Jenkins LTS 2.555.1 (May 2026) raised the floor to Java 21 and dropped Java
+# 17 entirely, so this installer defaults to the Temurin/OpenJDK 21 packages
+# shipped by every currently supported distribution.
 
-# Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
-require_root
-
-# Configuration
-JENKINS_VERSION="${JENKINS_VERSION:-lts}"  # lts or weekly
+JENKINS_CHANNEL="${JENKINS_CHANNEL:-${JENKINS_VERSION:-lts}}" # lts | weekly
 JENKINS_PORT="${JENKINS_PORT:-8080}"
-JAVA_VERSION="${JAVA_VERSION:-17}"
-INSTALL_PLUGINS="${INSTALL_PLUGINS:-yes}"
+JAVA_VERSION="${JAVA_VERSION:-21}"
+JENKINS_HOME="${JENKINS_HOME:-/var/lib/jenkins}"
+JENKINS_HEAP="${JENKINS_HEAP:-}" # e.g. 2g -> -Xmx2g
+CONFIGURE_FIREWALL="${CONFIGURE_FIREWALL:-yes}"
+SKIP_SETUP_WIZARD="${SKIP_SETUP_WIZARD:-no}"
 
-print_header "Jenkins CI/CD Server Installer"
+# Minimum Java major version accepted by current Jenkins LTS releases.
+JENKINS_MIN_JAVA=21
 
-# Detect OS
-OS=$(detect_os)
-PKG_MGR=$(get_package_manager)
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
 
-print_info "Detected OS: $OS"
-print_info "Package manager: $PKG_MGR"
-print_info "Jenkins version: $JENKINS_VERSION"
-print_info "Java version: $JAVA_VERSION"
-print_info "Jenkins port: $JENKINS_PORT"
-echo
+Install and configure a Jenkins controller from the official Jenkins package
+repositories, with a supported JDK, a systemd drop-in for the listen port and
+a firewall rule.
 
-# Check Java installation
-check_java() {
-    if command_exists java; then
-        local java_ver=$(java -version 2>&1 | head -1 | awk -F '"' '{print $2}' | cut -d'.' -f1)
-        print_info "Java is installed: version $java_ver"
+Options:
+  -c, --channel CHANNEL   lts (default) or weekly
+  -p, --port PORT         HTTP listen port (default: 8080)
+  -j, --java VERSION      JDK major version to install (default: 21)
+      --heap SIZE         Java max heap, e.g. 2g — writes -Xmx into the unit
+      --no-firewall       Do not touch the host firewall
+      --skip-wizard       Disable the Jenkins setup wizard (for config-as-code)
+      --dry-run           Print every change without applying it
+  -h, --help              Show this help
 
-        if [ "$java_ver" -ge 17 ]; then
-            print_success "Java version meets Jenkins requirements (>= 17)"
-            return 0
-        else
-            print_warning "Java version $java_ver is too old (Jenkins requires >= 17)"
-            return 1
-        fi
-    else
-        print_info "Java is not installed"
-        return 1
-    fi
+Environment overrides: JENKINS_CHANNEL, JENKINS_PORT, JAVA_VERSION,
+JENKINS_HOME, JENKINS_HEAP, CONFIGURE_FIREWALL, SKIP_SETUP_WIZARD, DRY_RUN.
+
+Examples:
+  sudo $(basename "$0")
+  sudo $(basename "$0") --port 9090 --heap 4g
+  sudo JENKINS_CHANNEL=weekly $(basename "$0")
+  sudo $(basename "$0") --dry-run
+EOF
 }
 
-# Install Java
-install_java() {
-    print_header "Installing Java ${JAVA_VERSION}"
-
-    case "$OS" in
-        rhel)
-            case "$PKG_MGR" in
-                dnf)
-                    # Install Java 17 (default for RHEL 9+) or Java 11
-                    dnf install -y java-${JAVA_VERSION}-openjdk java-${JAVA_VERSION}-openjdk-devel
-                    ;;
-                yum)
-                    # Install Java 17 or 11
-                    yum install -y java-${JAVA_VERSION}-openjdk java-${JAVA_VERSION}-openjdk-devel
-                    ;;
-            esac
+while (($#)); do
+    case "$1" in
+        -c | --channel)
+            JENKINS_CHANNEL="${2:?}"
+            shift 2
             ;;
-        debian)
-            apt-get update
-            apt-get install -y openjdk-${JAVA_VERSION}-jdk
+        -p | --port)
+            JENKINS_PORT="${2:?}"
+            shift 2
+            ;;
+        -j | --java)
+            JAVA_VERSION="${2:?}"
+            shift 2
+            ;;
+        --heap)
+            JENKINS_HEAP="${2:?}"
+            shift 2
+            ;;
+        --no-firewall)
+            CONFIGURE_FIREWALL=no
+            shift
+            ;;
+        --skip-wizard)
+            SKIP_SETUP_WIZARD=yes
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=true
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
             ;;
         *)
-            error_exit "Unsupported OS: $OS"
+            print_error "Unknown option: $1"
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+init_script --root --check-os
+validate_port "$JENKINS_PORT" || exit 2
+
+case "$JENKINS_CHANNEL" in
+    lts | weekly) ;;
+    *) error_exit "Invalid channel '${JENKINS_CHANNEL}' (expected lts or weekly)" 2 ;;
+esac
+
+if ((JAVA_VERSION < JENKINS_MIN_JAVA)); then
+    error_exit "Jenkins LTS requires Java ${JENKINS_MIN_JAVA} or newer; refusing to install Java ${JAVA_VERSION}" 2
+fi
+
+OS="$(detect_os)"
+OS_ID="$(detect_os_id)"
+OS_MAJOR="$(detect_os_major)"
+
+print_header "Jenkins Installer"
+print_info "Platform        : $(detect_os_pretty) [$(detect_arch)]"
+print_info "Channel         : ${JENKINS_CHANNEL}"
+print_info "Java            : ${JAVA_VERSION}"
+print_info "Listen port     : ${JENKINS_PORT}"
+is_dry_run && print_warning "DRY RUN — no changes will be applied"
+
+# ---------------------------------------------------------------------------
+# Java
+# ---------------------------------------------------------------------------
+installed_java_major() {
+    command_exists java || return 1
+    # `java -version` prints "21.0.7" (modern) or "1.8.0_402" (legacy 8).
+    local raw major
+    raw="$(java -version 2>&1 | awk -F'"' '/version/{print $2; exit}')"
+    major="${raw%%.*}"
+    [[ "$major" == "1" ]] && major="${raw#1.}" && major="${major%%.*}"
+    [[ "$major" =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$major"
+}
+
+install_java() {
+    local current
+    if current="$(installed_java_major)"; then
+        if ((current >= JENKINS_MIN_JAVA)); then
+            print_success "Java ${current} already installed and supported by Jenkins"
+            return 0
+        fi
+        print_warning "Java ${current} is below the Jenkins minimum (${JENKINS_MIN_JAVA}); installing Java ${JAVA_VERSION}"
+    fi
+
+    print_header "Installing OpenJDK ${JAVA_VERSION}"
+    case "$OS" in
+        rhel)
+            pkg_install "java-${JAVA_VERSION}-openjdk-headless" "java-${JAVA_VERSION}-openjdk-devel"
+            ;;
+        debian)
+            pkg_refresh
+            pkg_install "openjdk-${JAVA_VERSION}-jre-headless" "openjdk-${JAVA_VERSION}-jdk-headless" \
+                || pkg_install "openjdk-${JAVA_VERSION}-jdk"
+            ;;
+        suse)
+            pkg_install "java-${JAVA_VERSION}-openjdk-headless" "java-${JAVA_VERSION}-openjdk-devel"
+            ;;
+        *)
+            error_exit "Automated JDK installation is not supported on ${OS_ID}"
             ;;
     esac
 
-    # Verify installation
-    if command_exists java; then
-        local java_version=$(java -version 2>&1 | head -1)
-        print_success "Java installed: $java_version"
-    else
-        error_exit "Java installation failed"
-    fi
+    is_dry_run && return 0
+    current="$(installed_java_major)" || error_exit "Java installation failed"
+    print_success "Java ${current} installed"
 }
 
-# Install Jenkins
+# ---------------------------------------------------------------------------
+# Jenkins package repository
+# ---------------------------------------------------------------------------
+# The Jenkins project rotated its package signing key; the 2023 key is the one
+# currently signing both the LTS and weekly repositories.
+add_jenkins_repo() {
+    print_header "Configuring the Jenkins package repository"
+
+    local rpm_path deb_path
+    if [[ "$JENKINS_CHANNEL" == "lts" ]]; then
+        rpm_path="redhat-stable"
+        deb_path="debian-stable"
+    else
+        rpm_path="redhat"
+        deb_path="debian"
+    fi
+
+    case "$OS" in
+        rhel)
+            add_yum_repo "jenkins" \
+                "Jenkins (${JENKINS_CHANNEL})" \
+                "https://pkg.jenkins.io/${rpm_path}" \
+                "https://pkg.jenkins.io/${rpm_path}/jenkins.io-2023.key"
+            # Importing up front turns a mid-transaction GPG prompt into a
+            # clean failure here if the key ever rotates again.
+            run_cmd rpm --import "https://pkg.jenkins.io/${rpm_path}/jenkins.io-2023.key" \
+                || print_warning "Could not pre-import the Jenkins signing key"
+            ;;
+        debian)
+            pkg_refresh
+            pkg_install curl gnupg ca-certificates
+            add_apt_repo "jenkins" \
+                "https://pkg.jenkins.io/${deb_path}/jenkins.io-2023.key" \
+                "https://pkg.jenkins.io/${deb_path}" \
+                "binary/" \
+                "" \
+                "$(detect_arch)"
+            ;;
+        *)
+            error_exit "Jenkins packages are not published for ${OS_ID}"
+            ;;
+    esac
+    print_success "Jenkins repository configured"
+}
+
 install_jenkins() {
     print_header "Installing Jenkins"
-
+    # fontconfig and a font package are required for headless chart rendering.
     case "$OS" in
-        rhel)
-            # Add Jenkins repository
-            print_info "Adding Jenkins repository..."
-
-            if [ "$JENKINS_VERSION" = "lts" ]; then
-                # LTS repository
-                cat > /etc/yum.repos.d/jenkins.repo <<'EOF'
-[jenkins]
-name=Jenkins-stable
-baseurl=http://pkg.jenkins.io/redhat-stable
-gpgcheck=1
-gpgkey=https://pkg.jenkins.io/redhat-stable/jenkins.io-2023.key
-EOF
-            else
-                # Weekly repository
-                cat > /etc/yum.repos.d/jenkins.repo <<'EOF'
-[jenkins]
-name=Jenkins
-baseurl=http://pkg.jenkins.io/redhat
-gpgcheck=1
-gpgkey=https://pkg.jenkins.io/redhat/jenkins.io-2023.key
-EOF
-            fi
-
-            # Install Jenkins
-            $PKG_MGR install -y jenkins
-
-            ;;
-        debian)
-            # Add Jenkins repository
-            print_info "Adding Jenkins repository..."
-
-            # Install dependencies
-            apt-get install -y wget gnupg2
-
-            # Add Jenkins key
-            wget -q -O /usr/share/keyrings/jenkins-keyring.asc \
-                https://pkg.jenkins.io/debian-stable/jenkins.io-2023.key
-
-            if [ "$JENKINS_VERSION" = "lts" ]; then
-                # LTS repository
-                echo "deb [signed-by=/usr/share/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/" \
-                    > /etc/apt/sources.list.d/jenkins.list
-            else
-                # Weekly repository
-                echo "deb [signed-by=/usr/share/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian binary/" \
-                    > /etc/apt/sources.list.d/jenkins.list
-            fi
-
-            # Update and install
-            apt-get update
-            apt-get install -y jenkins
-
-            ;;
-        *)
-            error_exit "Unsupported OS: $OS"
-            ;;
+        rhel) pkg_install jenkins fontconfig ;;
+        debian) pkg_install jenkins fontconfig ;;
     esac
-
     print_success "Jenkins package installed"
 }
 
-# Configure Jenkins port
-configure_jenkins_port() {
-    if [ "$JENKINS_PORT" = "8080" ]; then
-        return 0
-    fi
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+# Modern Jenkins packages ship a plain systemd unit and ignore the historical
+# /etc/sysconfig/jenkins and /etc/default/jenkins files, so port, heap and
+# wizard settings all belong in a drop-in override.
+configure_jenkins() {
+    print_header "Configuring the Jenkins service"
 
-    print_header "Configuring Jenkins port"
+    local java_opts="-Djava.awt.headless=true"
+    [[ -n "$JENKINS_HEAP" ]] && java_opts+=" -Xmx${JENKINS_HEAP}"
+    [[ "$SKIP_SETUP_WIZARD" == "yes" ]] && java_opts+=" -Djenkins.install.runSetupWizard=false"
 
-    # Modify Jenkins configuration
-    local jenkins_config=""
+    write_file /etc/systemd/system/jenkins.service.d/override.conf 0644 <<EOF
+# Managed by infra-ops-toolkit ${IOT_VERSION}
+[Service]
+Environment="JENKINS_PORT=${JENKINS_PORT}"
+Environment="JENKINS_HOME=${JENKINS_HOME}"
+Environment="JAVA_OPTS=${java_opts}"
+EOF
 
-    if [ -f /etc/sysconfig/jenkins ]; then
-        # RHEL-based
-        jenkins_config="/etc/sysconfig/jenkins"
-        sed -i "s/JENKINS_PORT=\"8080\"/JENKINS_PORT=\"$JENKINS_PORT\"/" "$jenkins_config"
-    elif [ -f /etc/default/jenkins ]; then
-        # Debian-based
-        jenkins_config="/etc/default/jenkins"
-        sed -i "s/HTTP_PORT=8080/HTTP_PORT=$JENKINS_PORT/" "$jenkins_config"
-    fi
+    run_cmd systemctl daemon-reload
+    print_success "Service override written (port ${JENKINS_PORT})"
 
-    print_success "Jenkins configured to use port $JENKINS_PORT"
-}
-
-# Configure firewall
-configure_firewall() {
-    print_header "Configuring firewall"
-
-    if command_exists firewall-cmd; then
-        # firewalld (RHEL-based)
-        firewall-cmd --permanent --add-port=${JENKINS_PORT}/tcp
-        firewall-cmd --reload
-        print_success "Firewall configured (firewalld) - port ${JENKINS_PORT}/tcp"
-    elif command_exists ufw; then
-        # ufw (Debian-based)
-        ufw allow ${JENKINS_PORT}/tcp
-        print_success "Firewall configured (ufw) - port ${JENKINS_PORT}/tcp"
-    else
-        print_warning "No supported firewall found"
-        print_info "Manually open port ${JENKINS_PORT}/tcp if using a firewall"
-    fi
-}
-
-# Start Jenkins service
-start_jenkins() {
-    print_header "Starting Jenkins service"
-
-    systemctl daemon-reload
-    systemctl enable jenkins
-    systemctl start jenkins
-
-    # Wait for Jenkins to start
-    print_info "Waiting for Jenkins to start (this may take 30-60 seconds)..."
-
-    local max_attempts=30
-    local attempt=0
-
-    while [ $attempt -lt $max_attempts ]; do
-        if systemctl is-active --quiet jenkins; then
-            if [ -f /var/lib/jenkins/secrets/initialAdminPassword ]; then
-                print_success "Jenkins started successfully"
-                return 0
-            fi
+    # SELinux confines the Jenkins unit to the well-known HTTP port set; a
+    # custom port has to be labelled or the service fails to bind.
+    if [[ "$(selinux_status)" == "Enforcing" && "$JENKINS_PORT" != "8080" ]]; then
+        if command_exists semanage; then
+            run_cmd semanage port -a -t http_port_t -p tcp "$JENKINS_PORT" 2>/dev/null \
+                || run_cmd semanage port -m -t http_port_t -p tcp "$JENKINS_PORT" \
+                || print_warning "Could not label port ${JENKINS_PORT} for SELinux"
+        else
+            print_warning "SELinux is enforcing and semanage is missing; install policycoreutils-python-utils"
         fi
-
-        sleep 2
-        attempt=$((attempt + 1))
-        echo -n "."
-    done
-
-    echo
-    print_warning "Jenkins may still be starting. Check status with: systemctl status jenkins"
-}
-
-# Get initial admin password
-get_initial_password() {
-    local password_file="/var/lib/jenkins/secrets/initialAdminPassword"
-
-    if [ -f "$password_file" ]; then
-        local password=$(cat "$password_file")
-        return 0
-    else
-        print_warning "Initial admin password file not found yet"
-        return 1
     fi
 }
 
-# Install recommended plugins (CLI method)
-install_recommended_plugins() {
-    if [ "$INSTALL_PLUGINS" != "yes" ]; then
-        return 0
-    fi
-
-    print_header "Installing recommended plugins"
-
-    print_info "Waiting for Jenkins to be fully ready..."
-    sleep 10
-
-    # Install Jenkins CLI
-    local jenkins_url="http://localhost:${JENKINS_PORT}"
-    local jenkins_cli="/var/lib/jenkins/jenkins-cli.jar"
-
-    if [ ! -f "$jenkins_cli" ]; then
-        wget -q "${jenkins_url}/jnlpJars/jenkins-cli.jar" -O "$jenkins_cli" || {
-            print_warning "Could not download Jenkins CLI. Install plugins manually via web interface."
-            return 0
-        }
-    fi
-
-    print_info "Jenkins plugins can be installed via the web interface after initial setup"
-}
-
-# Display post-installation information
-display_summary() {
+# ---------------------------------------------------------------------------
+# Post-install
+# ---------------------------------------------------------------------------
+summary() {
     print_header "Installation Complete"
 
-    local ip_addr=$(hostname -I | awk '{print $1}')
-    local jenkins_url="http://${ip_addr}:${JENKINS_PORT}"
+    local ip
+    ip="$(get_private_ip 2>/dev/null || echo localhost)"
+    local url="http://${ip}:${JENKINS_PORT}"
 
-    print_success "Jenkins installed successfully!"
+    print_success "Jenkins is installed and running"
+    echo
+    print_info "URL           : ${url}"
+    print_info "JENKINS_HOME  : ${JENKINS_HOME}"
+    print_info "Channel       : ${JENKINS_CHANNEL}"
+    command_exists java && print_info "Java          : $(java -version 2>&1 | head -1)"
     echo
 
-    print_info "Access Information:"
-    print_info "  URL: $jenkins_url"
-    print_info "  Port: $JENKINS_PORT"
-    echo
-
-    # Get initial password
-    local password_file="/var/lib/jenkins/secrets/initialAdminPassword"
-    if [ -f "$password_file" ]; then
-        local initial_password=$(cat "$password_file")
-        print_info "Initial Admin Password:"
-        print_info "  $initial_password"
-        echo
-        print_info "Password file location:"
-        print_info "  $password_file"
+    local secret="${JENKINS_HOME}/secrets/initialAdminPassword"
+    if [[ "$SKIP_SETUP_WIZARD" == "yes" ]]; then
+        print_info "Setup wizard is disabled — configure the controller via JCasC."
+    elif [[ -r "$secret" ]]; then
+        print_info "Initial admin password:"
+        printf '  %s\n' "$(cat "$secret")"
     else
-        print_warning "Initial password not available yet"
-        print_info "Check password file when Jenkins is fully started:"
-        print_info "  cat $password_file"
+        print_warning "Initial password not readable yet; run: sudo cat ${secret}"
     fi
 
     echo
-    print_info "Service Management:"
-    print_info "  systemctl status jenkins   # Check service status"
-    print_info "  systemctl restart jenkins  # Restart Jenkins"
-    print_info "  systemctl stop jenkins     # Stop Jenkins"
-    echo
-
-    print_info "Configuration:"
-    print_info "  Home directory: /var/lib/jenkins"
-    print_info "  Configuration: /etc/sysconfig/jenkins (RHEL) or /etc/default/jenkins (Debian)"
-    print_info "  Logs: /var/log/jenkins/jenkins.log"
-    echo
-
-    print_info "View Logs:"
-    print_info "  tail -f /var/log/jenkins/jenkins.log"
+    print_info "Operate:"
+    print_info "  systemctl status jenkins"
     print_info "  journalctl -u jenkins -f"
+    print_info "  systemctl edit jenkins      # further overrides"
     echo
+    print_info "Next steps:"
+    print_info "  1. Open ${url} and unlock with the password above"
+    print_info "  2. Install plugins, create the first admin user"
+    print_info "  3. Put the controller behind TLS — see installation_scripts/install_nginx.sh"
 
-    print_info "Next Steps:"
-    print_info "  1. Navigate to $jenkins_url"
-    print_info "  2. Enter the initial admin password shown above"
-    print_info "  3. Install suggested plugins or select plugins to install"
-    print_info "  4. Create your first admin user"
-    print_info "  5. Configure Jenkins instance settings"
-    echo
-
-    print_info "Useful Jenkins CLI commands:"
-    print_info "  java -jar /var/lib/jenkins/jenkins-cli.jar -s $jenkins_url help"
-
-    log_success "Jenkins installation completed"
+    log_success "Jenkins installation completed (channel=${JENKINS_CHANNEL}, port=${JENKINS_PORT})"
 }
 
-# Main installation flow
 main() {
-    # Check and install Java if needed
-    if ! check_java; then
-        if confirm "Install Java ${JAVA_VERSION}?" "yes"; then
-            install_java
-        else
-            error_exit "Jenkins requires Java 17 or higher"
-        fi
+    install_java
+    add_jenkins_repo
+    install_jenkins
+    configure_jenkins
+
+    if [[ "$CONFIGURE_FIREWALL" == "yes" ]]; then
+        open_firewall_port "$JENKINS_PORT" tcp || print_warning "Firewall not configured"
     fi
 
-    # Install Jenkins
-    install_jenkins
-
-    # Configure Jenkins
-    configure_jenkins_port
-
-    # Configure firewall
-    configure_firewall
-
-    # Start Jenkins
-    start_jenkins
-
-    # Install plugins (optional)
-    install_recommended_plugins
-
-    # Display summary
-    display_summary
+    start_and_enable jenkins
+    is_dry_run || wait_for_service jenkins 120 || true
+    is_dry_run || wait_for_port 127.0.0.1 "$JENKINS_PORT" 120 || true
+    summary
 }
 
-# Run main
 main

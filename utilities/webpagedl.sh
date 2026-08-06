@@ -11,17 +11,18 @@ set -euo pipefail
 # Maintainer: Abdelwaheb Abderrahmene SEBA
 # Email: abdelwaheb.seba@gmail.com
 
-# Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
+# Standard preamble: exit/interrupt traps and a rich ERR backtrace.
+# These utilities deliberately do not require root.
+init_script "$@"
 
 # Configuration
 URL="${1:-}"
 DOWNLOAD_DIR="${DOWNLOAD_DIR:-webpages}"
-METHOD="${METHOD:-auto}"  # auto, wget, curl, aria2
+METHOD="${METHOD:-auto}" # auto, wget, curl, aria2
 RETRY_COUNT="${RETRY_COUNT:-3}"
 RETRY_DELAY="${RETRY_DELAY:-5}"
 TIMEOUT="${TIMEOUT:-30}"
@@ -33,7 +34,7 @@ CONVERT_LINKS="${CONVERT_LINKS:-no}"
 MIRROR_MODE="${MIRROR_MODE:-no}"
 AUTH_USER="${AUTH_USER:-}"
 AUTH_PASS="${AUTH_PASS:-}"
-RATE_LIMIT="${RATE_LIMIT:-}"  # e.g., 100k, 1m
+RATE_LIMIT="${RATE_LIMIT:-}" # e.g., 100k, 1m
 RESUME="${RESUME:-yes}"
 
 print_header "Web Page Downloader"
@@ -124,7 +125,8 @@ generate_filename() {
     url="${url%/}"
 
     # Extract last part of URL path
-    local filename=$(echo "$url" | sed 's#.*/##')
+    local filename
+    filename="${url##*/}"
 
     # If no filename or looks like a directory, use index.html
     if [ -z "$filename" ] || [[ "$filename" =~ ^[a-z]+:$ ]]; then
@@ -145,13 +147,13 @@ download_wget() {
     local output_file="$2"
 
     local wget_opts=(
-        -q                      # Quiet mode
-        --show-progress         # Show progress bar
-        -O "$output_file"       # Output file
-        --timeout="$TIMEOUT"    # Timeout
-        --tries="$RETRY_COUNT"  # Retry count
-        --waitretry="$RETRY_DELAY"  # Wait between retries
-        --user-agent="$USER_AGENT"  # User agent
+        -q                         # Quiet mode
+        --show-progress            # Show progress bar
+        -O "$output_file"          # Output file
+        --timeout="$TIMEOUT"       # Timeout
+        --tries="$RETRY_COUNT"     # Retry count
+        --waitretry="$RETRY_DELAY" # Wait between retries
+        --user-agent="$USER_AGENT" # User agent
     )
 
     # Follow redirects
@@ -182,9 +184,9 @@ download_wget() {
     # Recursive options
     if [ "$RECURSIVE" = "yes" ] || [ "$MIRROR_MODE" = "yes" ]; then
         wget_opts=(
-            -r                          # Recursive
-            -l "$RECURSIVE_DEPTH"       # Depth
-            -P "$DOWNLOAD_DIR"          # Directory prefix
+            -r                    # Recursive
+            -l "$RECURSIVE_DEPTH" # Depth
+            -P "$DOWNLOAD_DIR"    # Directory prefix
             --timeout="$TIMEOUT"
             --tries="$RETRY_COUNT"
             --waitretry="$RETRY_DELAY"
@@ -193,14 +195,14 @@ download_wget() {
 
         if [ "$MIRROR_MODE" = "yes" ]; then
             wget_opts+=(
-                -m                      # Mirror mode
-                -p                      # Page requisites
-                -k                      # Convert links
-                -E                      # Adjust extensions
-                --restrict-file-names=windows  # Safe filenames
+                -m                            # Mirror mode
+                -p                            # Page requisites
+                -k                            # Convert links
+                -E                            # Adjust extensions
+                --restrict-file-names=windows # Safe filenames
             )
         elif [ "$CONVERT_LINKS" = "yes" ]; then
-            wget_opts+=(-k)             # Convert links
+            wget_opts+=(-k) # Convert links
         fi
 
         if [ -n "$RATE_LIMIT" ]; then
@@ -221,15 +223,15 @@ download_curl() {
     local output_file="$2"
 
     local curl_opts=(
-        -f                          # Fail on HTTP errors
-        -L                          # Follow redirects
-        -o "$output_file"           # Output file
-        --connect-timeout "$TIMEOUT"  # Connection timeout
-        --max-time $((TIMEOUT * 2))   # Max time
-        --retry "$RETRY_COUNT"      # Retry count
-        --retry-delay "$RETRY_DELAY"  # Retry delay
-        -A "$USER_AGENT"            # User agent
-        --progress-bar              # Progress bar
+        -f                           # Fail on HTTP errors
+        -L                           # Follow redirects
+        -o "$output_file"            # Output file
+        --connect-timeout "$TIMEOUT" # Connection timeout
+        --max-time $((TIMEOUT * 2))  # Max time
+        --retry "$RETRY_COUNT"       # Retry count
+        --retry-delay "$RETRY_DELAY" # Retry delay
+        -A "$USER_AGENT"             # User agent
+        --progress-bar               # Progress bar
     )
 
     # Don't follow redirects if disabled
@@ -266,8 +268,8 @@ download_aria2() {
     local output_file="$2"
 
     local aria2_opts=(
-        -o "$(basename "$output_file")"  # Output filename
-        -d "$(dirname "$output_file")"   # Output directory
+        -o "$(basename "$output_file")" # Output filename
+        -d "$(dirname "$output_file")"  # Output directory
         --timeout="$TIMEOUT"
         --max-tries="$RETRY_COUNT"
         --retry-wait="$RETRY_DELAY"
@@ -315,7 +317,8 @@ download_file() {
     print_info "Method: $METHOD"
     print_info "Output: $output_file"
 
-    local start_time=$(date +%s)
+    local start_time
+    start_time="$(date +%s)"
 
     case "$METHOD" in
         wget)
@@ -342,8 +345,10 @@ download_file() {
     esac
 
     local exit_code=$?
-    local end_time=$(date +%s)
-    local elapsed=$((end_time - start_time))
+    local end_time
+    end_time="$(date +%s)"
+    local elapsed
+    elapsed="$((end_time - start_time))"
 
     if [ $exit_code -eq 0 ]; then
         print_success "Download completed in ${elapsed}s"
@@ -362,7 +367,8 @@ verify_download() {
         error_exit "Downloaded file not found: $output_file"
     fi
 
-    local file_size=$(du -h "$output_file" | awk '{print $1}')
+    local file_size
+    file_size="$(du -h "$output_file" | awk '{print $1}')"
     print_info "File size: $file_size"
 
     # Check if file is empty
@@ -373,7 +379,8 @@ verify_download() {
 
     # Check if it's an HTML error page
     if command_exists file; then
-        local file_type=$(file -b "$output_file")
+        local file_type
+        file_type="$(file -b "$output_file")"
         print_info "File type: $file_type"
     fi
 
@@ -394,11 +401,13 @@ display_summary() {
     print_info "  Output file: $output_file"
 
     if [ -f "$output_file" ]; then
-        local file_size=$(du -h "$output_file" | awk '{print $1}')
+        local file_size
+        file_size="$(du -h "$output_file" | awk '{print $1}')"
         print_info "  File size: $file_size"
 
         if command_exists file; then
-            local file_type=$(file -b "$output_file")
+            local file_type
+            file_type="$(file -b "$output_file")"
             print_info "  File type: $file_type"
         fi
     fi
@@ -417,7 +426,8 @@ main() {
     create_download_dir
 
     # Generate output filename
-    local filename=$(generate_filename "$URL")
+    local filename
+    filename="$(generate_filename "$URL")"
     local output_file="${DOWNLOAD_DIR}/${filename}"
 
     # Check for mirror mode

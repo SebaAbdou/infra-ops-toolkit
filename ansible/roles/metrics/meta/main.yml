@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  role_name: metrics
+  namespace: sebaabdou
+  author: Abdelwaheb Abderrahmene SEBA
+  description: Publish infra-ops-toolkit system metrics to Prometheus via a systemd timer.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: EL
+      versions: ["9", "10"]
+    - name: Ubuntu
+      versions: ["jammy", "noble"]
+    - name: Debian
+      versions: ["bookworm", "trixie"]
+  galaxy_tags:
+    - monitoring
+    - prometheus
+    - metrics
+
+dependencies:
+  - role: toolkit

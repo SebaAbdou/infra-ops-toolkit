@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  role_name: python3
+  namespace: sebaabdou
+  author: Abdelwaheb Abderrahmene SEBA
+  description: Install Python 3 from packages or source via install_python3.sh.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: EL
+      versions: ["9", "10"]
+    - name: Fedora
+      versions: ["all"]
+    - name: Ubuntu
+      versions: ["jammy", "noble"]
+    - name: Debian
+      versions: ["bookworm", "trixie"]
+  galaxy_tags:
+    - python
+
+dependencies:
+  - role: toolkit

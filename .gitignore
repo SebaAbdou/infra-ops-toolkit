@@ -165,3 +165,53 @@ sources/
 # ============================================
 # Add your custom ignores here
 donotcommit/
+
+# ---------------------------------------------------------------------------
+# infra-ops-toolkit 2.x
+# ---------------------------------------------------------------------------
+
+# Terraform: state contains secrets in plaintext and must never be committed.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+# The lock file *should* be committed for root modules; it is noise for the
+# reusable modules, which pin ranges rather than exact versions.
+terraform/modules/*/.terraform.lock.hcl
+
+# Terraform variable files hold keys and account identifiers.
+terraform/**/terraform.tfvars
+terraform/**/*.auto.tfvars
+!terraform/**/terraform.tfvars.example
+
+# Ansible
+ansible/.ansible/
+ansible/.ansible_fact_cache/
+ansible/inventory-snapshots/*.json
+ansible/reports/
+*.retry
+.vault_pass
+
+# Python tooling
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Release artefacts
+dist/
+
+# Collected metrics and reports
+*.prom
+fleet-audit.json

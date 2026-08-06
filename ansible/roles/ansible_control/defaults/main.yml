@@ -1,0 +1,11 @@
+---
+# package (distro, recommended) | pipx | venv
+ansible_control_method: package
+
+# full (batteries included) | core
+ansible_control_type: full
+
+ansible_control_version: latest
+ansible_control_venv_path: /opt/ansible
+ansible_control_install_collections: true
+ansible_control_write_global_config: true

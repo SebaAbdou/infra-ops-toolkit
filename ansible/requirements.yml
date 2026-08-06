@@ -1,0 +1,12 @@
+---
+# Collections the roles in this repository depend on.
+#   ansible-galaxy collection install -r requirements.yml
+collections:
+  - name: ansible.posix
+    version: ">=1.5.0"
+  - name: community.general
+    version: ">=9.0.0"
+  - name: community.crypto
+    version: ">=2.20.0"
+  - name: ansible.utils
+    version: ">=5.0.0"

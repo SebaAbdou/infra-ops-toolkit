@@ -1,0 +1,66 @@
+---
+# Build and install Nagios Core, plugins and NRPE via install_nagios.sh.
+#
+# The role is a thin, idempotent wrapper: the installer script owns the logic,
+# and this role owns when it runs, what it is given, and how failure surfaces.
+
+- name: Validate role variables
+  block:
+    - name: Assert an admin password was supplied
+      ansible.builtin.assert:
+        that: nagios_admin_password | length >= 12
+        fail_msg: >-
+          nagios_admin_password must be set (12+ characters) and should come from
+          an Ansible Vault. Without it the installer prompts interactively and the
+          play hangs with no TTY.
+        quiet: true
+
+- name: Run install_nagios.sh
+  ansible.builtin.command:
+    argv: >-
+      {{ [toolkit_install_path ~ '/installation_scripts/install_nagios.sh']
+         + ['--version', nagios_version, '--plugins', nagios_plugins_version,
+          '--nrpe', nagios_nrpe_version, '--admin-user', nagios_admin_user,
+          '--email', nagios_admin_email]
+       + ([] if nagios_install_nrpe else ['--no-nrpe'])
+       + ([] if nagios_enable_ssl else ['--no-ssl'])
+       + ([] if nagios_configure_firewall else ['--no-firewall']) }}
+    creates: "/usr/local/nagios/etc/nagios.cfg"
+  environment: >-
+    {{ toolkit_env
+       | combine({'NAGIOS_ADMIN_PASSWORD': nagios_admin_password}) }}
+  register: nagios_installer_result
+  changed_when: nagios_installer_result.rc == 0
+  # `creates` makes this a no-op on a converged host, so a non-zero return
+  # here always means the installer genuinely failed.
+  failed_when: nagios_installer_result.rc != 0
+  no_log: true
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Show what the installer would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would run install_nagios.sh
+      {{ (['--version', nagios_version, '--plugins', nagios_plugins_version,
+          '--nrpe', nagios_nrpe_version, '--admin-user', nagios_admin_user,
+          '--email', nagios_admin_email]
+       + ([] if nagios_install_nrpe else ['--no-nrpe'])
+       + ([] if nagios_enable_ssl else ['--no-ssl'])
+       + ([] if nagios_configure_firewall else ['--no-firewall']) ) | join(' ') }}
+  when: ansible_check_mode
+
+- name: Ensure nagios is enabled and running
+  ansible.builtin.systemd_service:
+    name: nagios
+    state: started
+    enabled: true
+  when: not ansible_check_mode
+
+- name: Verify the Nagios configuration
+  ansible.builtin.command:
+    cmd: /usr/local/nagios/bin/nagios -v /usr/local/nagios/etc/nagios.cfg
+  register: nagios_config_test
+  changed_when: false
+  failed_when: nagios_config_test.rc != 0
+  check_mode: false

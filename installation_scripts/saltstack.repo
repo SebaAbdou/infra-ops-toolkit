@@ -1,7 +1,24 @@
-[saltstack-repo]
-name=SaltStack repo for Red Hat Enterprise Linux $releasever
-baseurl=https://repo.saltstack.com/yum/redhat/$releasever/$basearch/latest
+# Salt Project package repository for RHEL / Rocky / AlmaLinux / Fedora.
+#
+# Drop this file into /etc/yum.repos.d/ if you would rather manage the
+# repository declaratively than run install_salt.sh.
+#
+# History: the Salt Project retired repo.saltstack.com and then
+# repo.saltproject.io; since October 2024 every RPM is served from Broadcom's
+# Artifactory instance as a single flat repository. There is no $releasever or
+# $basearch path component any more, and nothing older than Salt 3006 is
+# published. Pin a release train with dnf instead of via the URL, e.g.
+#
+#     dnf install salt-minion-3007.1
+#     dnf versionlock add 'salt-*'
+#
+# Release trains: 3006.x = LTS, 3007.x = STS (current feature release).
+
+[salt-repo]
+name=Salt Project (Broadcom Artifactory)
+baseurl=https://packages.broadcom.com/artifactory/saltproject-rpm/
+skip_if_unavailable=True
 enabled=1
+enabled_metadata=1
 gpgcheck=1
-gpgkey=https://repo.saltstack.com/yum/redhat/$releasever/$basearch/latest/SALTSTACK-GPG-KEY.pub
-       https://repo.saltstack.com/yum/redhat/$releasever/$basearch/latest/base/RPM-GPG-KEY-CentOS-7
+gpgkey=https://packages.broadcom.com/artifactory/api/security/keypair/SaltProjectKey/public

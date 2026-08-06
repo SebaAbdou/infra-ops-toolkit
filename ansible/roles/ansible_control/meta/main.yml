@@ -1,0 +1,23 @@
+---
+galaxy_info:
+  role_name: ansible_control
+  namespace: sebaabdou
+  author: Abdelwaheb Abderrahmene SEBA
+  description: Turn a host into an Ansible control node via install_ansible.sh.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: EL
+      versions: ["9", "10"]
+    - name: Fedora
+      versions: ["all"]
+    - name: Ubuntu
+      versions: ["jammy", "noble"]
+    - name: Debian
+      versions: ["bookworm", "trixie"]
+  galaxy_tags:
+    - automation
+    - ansible
+
+dependencies:
+  - role: toolkit

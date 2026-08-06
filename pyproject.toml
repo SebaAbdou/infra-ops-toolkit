@@ -1,0 +1,87 @@
+[project]
+name = "infra-ops-toolkit"
+version = "2.0.0"
+description = "Automated system administration, security hardening and infrastructure provisioning for Linux"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [{ name = "Abdelwaheb Abderrahmene SEBA", email = "abdelwaheb.seba@gmail.com" }]
+keywords = ["linux", "sysadmin", "devops", "automation", "prometheus", "ansible", "terraform"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: System Administrators",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Topic :: System :: Systems Administration",
+]
+
+# The scripts intentionally use nothing outside the standard library, so a
+# managed host needs no pip install at all.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.11", "pyyaml>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/SebaAbdou/infra-ops-toolkit"
+Issues = "https://github.com/SebaAbdou/infra-ops-toolkit/issues"
+
+# ---------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+# 3.9 is the documented floor; ruff must not suggest syntax that breaks there.
+target-version = "py39"
+extend-exclude = [".git", "__pycache__", ".venv"]
+
+[tool.ruff.lint]
+select = [
+  "E", "W",    # pycodestyle
+  "F",         # pyflakes
+  "I",         # import sorting
+  "B",         # bugbear
+  "C4",        # comprehensions
+  "UP",        # pyupgrade
+  "SIM",       # simplify
+  "RUF",       # ruff-specific
+  "S",         # bandit security checks
+  "PTH",       # prefer pathlib
+  "RET",       # return simplification
+]
+ignore = [
+  "E501",    # line length is enforced by the formatter
+  "S101",    # assert is the point of a test file
+  "S603",    # subprocess calls are the point of a sysadmin toolkit
+  "S607",    # partial executable paths resolve via PATH deliberately
+  "SIM105",  # contextlib.suppress is not clearer than a narrow try/except here
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PTH", "E402", "B011"]
+"python-scripts/portcheck.py" = ["S104"]   # binding examples reference 0.0.0.0
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.9"
+warn_return_any = true
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+check_untyped_defs = true
+# The scripts are typed; the tests deliberately are not.
+disallow_untyped_defs = false
+ignore_missing_imports = true
+exclude = ["tests/"]
+
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+python_files = ["test_*.py"]
+addopts = "-ra --strict-markers"
+filterwarnings = ["error::DeprecationWarning"]

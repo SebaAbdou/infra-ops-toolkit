@@ -1,0 +1,23 @@
+---
+galaxy_info:
+  role_name: salt_master
+  namespace: sebaabdou
+  author: Abdelwaheb Abderrahmene SEBA
+  description: Install a Salt master from the Broadcom-hosted repositories via install_salt.sh.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: EL
+      versions: ["9", "10"]
+    - name: Fedora
+      versions: ["all"]
+    - name: Ubuntu
+      versions: ["jammy", "noble"]
+    - name: Debian
+      versions: ["bookworm", "trixie"]
+  galaxy_tags:
+    - configmanagement
+    - salt
+
+dependencies:
+  - role: toolkit

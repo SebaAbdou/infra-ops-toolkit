@@ -13,25 +13,30 @@ set -euo pipefail
 
 # Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
-require_root
+# Standard preamble: exit/interrupt traps, rich ERR backtrace, root check,
+# and a fail-fast platform gate (override with IOT_ALLOW_UNSUPPORTED=true).
+init_script --root --check-os
+
+# Populated by build_exclude_options; declared here so `set -u` is satisfied
+# even on the paths that never call it.
+declare -a EXCLUDE_ARGS=()
 
 # Configuration
 SOURCE_DIR="${1:-}"
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
-COMPRESSION="${COMPRESSION:-gz}"  # gz, bz2, xz, or none
-COMPRESSION_LEVEL="${COMPRESSION_LEVEL:-6}"  # 1-9
+COMPRESSION="${COMPRESSION:-gz}"            # gz, bz2, xz, or none
+COMPRESSION_LEVEL="${COMPRESSION_LEVEL:-6}" # 1-9
 ENCRYPT="${ENCRYPT:-no}"
 ENCRYPT_PASSWORD="${ENCRYPT_PASSWORD:-}"
 VERIFY="${VERIFY:-yes}"
-RETENTION_DAYS="${RETENTION_DAYS:-30}"  # Keep backups for N days
+RETENTION_DAYS="${RETENTION_DAYS:-30}" # Keep backups for N days
 INCREMENTAL="${INCREMENTAL:-no}"
 EXCLUDE_PATTERNS="${EXCLUDE_PATTERNS:-}"
 EMAIL_NOTIFY="${EMAIL_NOTIFY:-}"
-BACKUP_TYPE="${BACKUP_TYPE:-full}"  # full or incremental
+BACKUP_TYPE="${BACKUP_TYPE:-full}" # full or incremental
 
 print_header "Directory Backup Utility"
 
@@ -95,9 +100,12 @@ create_backup_dir() {
 
 # Generate backup filename
 generate_backup_filename() {
-    local source_basename=$(basename "$SOURCE_DIR")
-    local hostname=$(hostname -s)
-    local timestamp=$(date +%Y%m%d_%H%M%S)
+    local source_basename
+    source_basename="$(basename "$SOURCE_DIR")"
+    local hostname
+    hostname="$(hostname -s)"
+    local timestamp
+    timestamp="$(date +%Y%m%d_%H%M%S)"
 
     local extension=""
     case "$COMPRESSION" in
@@ -123,18 +131,24 @@ generate_backup_filename() {
 }
 
 # Build tar exclude options
+# Populate EXCLUDE_ARGS with one --exclude= flag per pattern.
+#
+# This deliberately builds an array rather than a string: the old
+# string-plus-eval approach re-parsed the patterns as shell code, so an
+# exclude pattern containing $(...) or a quote executed as a command.
 build_exclude_options() {
-    local exclude_opts=""
+    EXCLUDE_ARGS=()
+    [[ -n "$EXCLUDE_PATTERNS" ]] || return 0
 
-    if [ -n "$EXCLUDE_PATTERNS" ]; then
-        # Split by comma and build --exclude options
-        IFS=',' read -ra PATTERNS <<< "$EXCLUDE_PATTERNS"
-        for pattern in "${PATTERNS[@]}"; do
-            exclude_opts="$exclude_opts --exclude='$pattern'"
-        done
-    fi
-
-    echo "$exclude_opts"
+    local -a patterns=()
+    IFS=',' read -ra patterns <<<"$EXCLUDE_PATTERNS"
+    local pattern
+    for pattern in "${patterns[@]}"; do
+        # Trim surrounding whitespace so "a, b" behaves like "a,b".
+        pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+        pattern="${pattern%"${pattern##*[![:space:]]}"}"
+        [[ -n "$pattern" ]] && EXCLUDE_ARGS+=("--exclude=${pattern}")
+    done
 }
 
 # Create full backup
@@ -142,38 +156,27 @@ create_full_backup() {
     print_header "Creating full backup"
 
     local backup_file="$1"
-    local exclude_opts=$(build_exclude_options)
+    build_exclude_options
 
     print_info "Backup file: $backup_file"
     print_info "Source: $SOURCE_DIR"
 
-    # Build tar command based on compression
-    local tar_cmd="tar"
-    local tar_opts="-c"
-
-    # Add compression flag
+    local -a tar_args=(--create)
     case "$COMPRESSION" in
-        gz)
-            tar_opts="${tar_opts}z"
-            ;;
-        bz2)
-            tar_opts="${tar_opts}j"
-            ;;
-        xz)
-            tar_opts="${tar_opts}J"
-            ;;
+        gz) tar_args+=(--gzip) ;;
+        bz2) tar_args+=(--bzip2) ;;
+        xz) tar_args+=(--xz) ;;
+        zst) tar_args+=(--zstd) ;;
     esac
 
-    # Add verbose and file options
-    tar_opts="${tar_opts}f"
+    # -C into the parent and archive the basename, so the tarball unpacks into
+    # a directory rather than scattering its contents over the cwd.
+    tar_args+=(--file "$backup_file")
+    tar_args+=("${EXCLUDE_ARGS[@]}")
+    tar_args+=(-C "$(dirname "$SOURCE_DIR")" "$(basename "$SOURCE_DIR")")
 
-    # Execute backup with progress
     print_info "Creating backup archive..."
-    eval "$tar_cmd $tar_opts \"$backup_file\" $exclude_opts -C \"$(dirname \"$SOURCE_DIR\")\" \"$(basename \"$SOURCE_DIR\")\"" 2>&1 | while read line; do
-        echo "  $line"
-    done
-
-    if [ ${PIPESTATUS[0]} -eq 0 ]; then
+    if run_cmd tar "${tar_args[@]}"; then
         print_success "Backup created successfully"
     else
         error_exit "Backup creation failed"
@@ -194,8 +197,10 @@ create_incremental_backup() {
     fi
 
     local backup_file="$1"
-    local timestamp=$(date +%Y%m%d_%H%M%S)
-    local source_basename=$(basename "$SOURCE_DIR")
+    local timestamp
+    timestamp="$(date +%Y%m%d_%H%M%S)"
+    local source_basename
+    source_basename="$(basename "$SOURCE_DIR")"
     local rsync_dir="${BACKUP_DIR}/rsync-${source_basename}"
     local snapshot_dir="${rsync_dir}/snapshot-${timestamp}"
 
@@ -203,26 +208,21 @@ create_incremental_backup() {
     mkdir -p "$rsync_dir"
 
     # Find latest snapshot for hard linking
-    local latest_snapshot=$(find "$rsync_dir" -maxdepth 1 -type d -name "snapshot-*" 2>/dev/null | sort -r | head -1)
+    local latest_snapshot
+    latest_snapshot="$(find "$rsync_dir" -maxdepth 1 -type d -name "snapshot-*" 2>/dev/null | sort -r | head -1)"
 
     print_info "Creating incremental snapshot..."
 
-    # Build exclude options for rsync
-    local exclude_opts=""
-    if [ -n "$EXCLUDE_PATTERNS" ]; then
-        IFS=',' read -ra PATTERNS <<< "$EXCLUDE_PATTERNS"
-        for pattern in "${PATTERNS[@]}"; do
-            exclude_opts="$exclude_opts --exclude='$pattern'"
-        done
-    fi
+    build_exclude_options
 
     # Run rsync with hard links to previous snapshot
     if [ -n "$latest_snapshot" ]; then
-        print_info "Linking against: $(basename \"$latest_snapshot\")"
-        eval "rsync -a --delete --link-dest=\"$latest_snapshot\" $exclude_opts \"$SOURCE_DIR/\" \"$snapshot_dir/\""
+        print_info "Linking against: $(basename "$latest_snapshot")"
+        run_cmd rsync -a --delete --link-dest="$latest_snapshot" \
+            "${EXCLUDE_ARGS[@]}" "${SOURCE_DIR}/" "${snapshot_dir}/"
     else
         print_info "Creating first snapshot"
-        eval "rsync -a $exclude_opts \"$SOURCE_DIR/\" \"$snapshot_dir/\""
+        run_cmd rsync -a "${EXCLUDE_ARGS[@]}" "${SOURCE_DIR}/" "${snapshot_dir}/"
     fi
 
     # Create compressed archive of the snapshot
@@ -255,10 +255,10 @@ encrypt_backup() {
     print_info "Encrypting with GPG..."
 
     # Encrypt file
-    echo "$ENCRYPT_PASSWORD" | gpg --batch --yes --passphrase-fd 0 \
-        --symmetric --cipher-algo AES256 -o "${backup_file}.gpg" "$backup_file"
-
-    if [ $? -eq 0 ]; then
+    # --passphrase-fd 0 keeps the passphrase out of the process list and the
+    # shell history; printf avoids the trailing newline `echo` would add.
+    if printf '%s' "$ENCRYPT_PASSWORD" | gpg --batch --yes --passphrase-fd 0 \
+        --symmetric --cipher-algo AES256 -o "${backup_file}.gpg" "$backup_file"; then
         # Remove unencrypted file
         rm -f "$backup_file"
         print_success "Backup encrypted: ${backup_file}.gpg"
@@ -285,7 +285,8 @@ verify_backup() {
     fi
 
     # Get file size
-    local file_size=$(du -h "$backup_file" | awk '{print $1}')
+    local file_size
+    file_size="$(du -h "$backup_file" | awk '{print $1}')"
     print_info "Backup size: $file_size"
 
     # Verify tar archive (if not encrypted)
@@ -294,20 +295,21 @@ verify_backup() {
 
         case "$backup_file" in
             *.tar.gz)
-                tar -tzf "$backup_file" > /dev/null 2>&1
+                tar -tzf "$backup_file" >/dev/null 2>&1
                 ;;
             *.tar.bz2)
-                tar -tjf "$backup_file" > /dev/null 2>&1
+                tar -tjf "$backup_file" >/dev/null 2>&1
                 ;;
             *.tar.xz)
-                tar -tJf "$backup_file" > /dev/null 2>&1
+                tar -tJf "$backup_file" >/dev/null 2>&1
                 ;;
             *.tar)
-                tar -tf "$backup_file" > /dev/null 2>&1
+                tar -tf "$backup_file" >/dev/null 2>&1
                 ;;
         esac
+        local verify_rc=$?
 
-        if [ $? -eq 0 ]; then
+        if ((verify_rc == 0)); then
             print_success "Backup verification successful"
         else
             print_warning "Backup verification failed"
@@ -320,11 +322,12 @@ verify_backup() {
 
     # Calculate and display checksum
     if command_exists sha256sum; then
-        local checksum=$(sha256sum "$backup_file" | awk '{print $1}')
+        local checksum
+        checksum="$(sha256sum "$backup_file" | awk '{print $1}')"
         print_info "SHA256: $checksum"
 
         # Save checksum to file
-        echo "$checksum  $backup_file" > "${backup_file}.sha256"
+        echo "$checksum  $backup_file" >"${backup_file}.sha256"
         print_info "Checksum saved to: ${backup_file}.sha256"
     fi
 }
@@ -340,15 +343,17 @@ apply_retention() {
 
     print_info "Removing backups older than $RETENTION_DAYS days..."
 
-    local source_basename=$(basename "$SOURCE_DIR")
-    local hostname=$(hostname -s)
+    local source_basename
+    source_basename="$(basename "$SOURCE_DIR")"
+    local hostname
+    hostname="$(hostname -s)"
     local deleted_count=0
 
     # Find and delete old backups
     while IFS= read -r -d '' file; do
         rm -f "$file"
-        rm -f "${file}.sha256"  # Also remove checksum file
-        print_info "Deleted: $(basename \"$file\")"
+        rm -f "${file}.sha256" # Also remove checksum file
+        print_info "Deleted: $(basename "$file")"
         ((deleted_count++))
     done < <(find "$BACKUP_DIR" -maxdepth 1 -type f \
         -name "${source_basename}-${hostname}-*.tar*" \
@@ -361,7 +366,8 @@ apply_retention() {
     fi
 
     # Show remaining backups
-    local remaining=$(find "$BACKUP_DIR" -maxdepth 1 -type f -name "${source_basename}-${hostname}-*.tar*" 2>/dev/null | wc -l)
+    local remaining
+    remaining="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name "${source_basename}-${hostname}-*.tar*" 2>/dev/null | wc -l)"
     print_info "Current backups: $remaining"
 }
 
@@ -380,11 +386,15 @@ send_email_notification() {
 
     local backup_file="$1"
     local status="$2"
-    local hostname=$(hostname -f)
-    local file_size=$(du -h "$backup_file" | awk '{print $1}')
+    local hostname
+    hostname="$(hostname -f)"
+    local file_size
+    file_size="$(du -h "$backup_file" | awk '{print $1}')"
 
-    local subject="Backup $status: $SOURCE_DIR on $hostname"
-    local body="Backup Details:
+    local subject
+    subject="Backup $status: $SOURCE_DIR on $hostname"
+    local body
+    body="Backup Details:
 Source: $SOURCE_DIR
 Destination: $backup_file
 Size: $file_size
@@ -414,7 +424,8 @@ display_summary() {
     print_header "Backup Complete"
 
     local backup_file="$1"
-    local file_size=$(du -h "$backup_file" | awk '{print $1}')
+    local file_size
+    file_size="$(du -h "$backup_file" | awk '{print $1}')"
 
     print_success "Backup completed successfully!"
     echo
@@ -460,13 +471,15 @@ display_summary() {
 
 # Main execution
 main() {
-    local start_time=$(date +%s)
+    local start_time
+    start_time="$(date +%s)"
 
     validate_params
     create_backup_dir
 
     # Generate backup filename
-    local backup_file=$(generate_backup_filename)
+    local backup_file
+    backup_file="$(generate_backup_filename)"
 
     # Create backup
     if [ "$INCREMENTAL" = "yes" ]; then
@@ -487,8 +500,10 @@ main() {
     apply_retention
 
     # Calculate elapsed time
-    local end_time=$(date +%s)
-    local elapsed=$((end_time - start_time))
+    local end_time
+    end_time="$(date +%s)"
+    local elapsed
+    elapsed="$((end_time - start_time))"
     print_info "Elapsed time: ${elapsed}s"
 
     # Send notification

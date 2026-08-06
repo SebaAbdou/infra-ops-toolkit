@@ -1,0 +1,70 @@
+---
+# Install Nginx and provision a hardened virtual host via install_nginx.sh.
+#
+# The role is a thin, idempotent wrapper: the installer script owns the logic,
+# and this role owns when it runs, what it is given, and how failure surfaces.
+
+- name: Validate role variables
+  block:
+    - name: Assert a domain was supplied
+      ansible.builtin.assert:
+        that:
+          - nginx_domain | length > 0
+          - nginx_domain is match('^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,}$')
+        fail_msg: "nginx_domain must be set to a valid fully-qualified domain name."
+        quiet: true
+
+    - name: Assert the app type is valid
+      ansible.builtin.assert:
+        that: nginx_app_type in ['static', 'proxy', 'flask']
+        fail_msg: "nginx_app_type must be static, proxy or flask."
+        quiet: true
+
+- name: Run install_nginx.sh
+  ansible.builtin.command:
+    argv: >-
+      {{ [toolkit_install_path ~ '/installation_scripts/install_nginx.sh']
+         + ['--type', nginx_app_type]
+       + ['--source', nginx_source]
+       + (['--backend', nginx_backend_port | string] if nginx_app_type == 'proxy' else [])
+       + (['--ssl'] if nginx_enable_ssl else [])
+       + (['--email', nginx_ssl_email] if nginx_ssl_email | length > 0 else [])
+       + ([] if nginx_configure_firewall else ['--no-firewall'])
+       + [nginx_domain] }}
+    creates: "/etc/nginx/sites-available/{{ nginx_domain }}.conf"
+  environment: "{{ toolkit_env }}"
+  register: nginx_installer_result
+  changed_when: nginx_installer_result.rc == 0
+  # `creates` makes this a no-op on a converged host, so a non-zero return
+  # here always means the installer genuinely failed.
+  failed_when: nginx_installer_result.rc != 0
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Show what the installer would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would run install_nginx.sh
+      {{ (['--type', nginx_app_type]
+       + ['--source', nginx_source]
+       + (['--backend', nginx_backend_port | string] if nginx_app_type == 'proxy' else [])
+       + (['--ssl'] if nginx_enable_ssl else [])
+       + (['--email', nginx_ssl_email] if nginx_ssl_email | length > 0 else [])
+       + ([] if nginx_configure_firewall else ['--no-firewall'])
+       + [nginx_domain] ) | join(' ') }}
+  when: ansible_check_mode
+
+- name: Ensure nginx is enabled and running
+  ansible.builtin.systemd_service:
+    name: nginx
+    state: started
+    enabled: true
+  when: not ansible_check_mode
+
+- name: Verify the Nginx configuration parses
+  ansible.builtin.command:
+    cmd: nginx -t
+  register: nginx_config_test
+  changed_when: false
+  failed_when: nginx_config_test.rc != 0
+  check_mode: false

@@ -1,0 +1,26 @@
+---
+extends: default
+
+ignore: |
+  .git/
+  ansible/.ansible/
+  .ansible/
+  observability/grafana/dashboards/
+
+rules:
+  line-length:
+    max: 140
+    level: warning
+  # GitHub Actions requires the `on:` key, which yamllint reads as the boolean
+  # `True` under YAML 1.1 rules.
+  truthy:
+    allowed-values: ["true", "false"]
+    check-keys: false
+  comments-indentation: disable
+  # Ansible convention requires a leading `---`; GitHub workflow files
+  # conventionally omit it. Both live here, so the rule is off.
+  document-start: disable
+  braces:
+    max-spaces-inside: 1
+  brackets:
+    max-spaces-inside: 1

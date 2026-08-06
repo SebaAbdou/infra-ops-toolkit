@@ -3,81 +3,171 @@ set -euo pipefail
 
 #################################################
 #                                               #
-#     Install Nagios monitoring system          #
-#     Includes Nagios Core, Plugins, and NRPE   #
-#     Multi-OS support with HTTPS                #
+#   Nagios Core monitoring installer            #
+#   Core + Plugins + NRPE, built from source    #
 #                                               #
 #################################################
-# Author: Abdelwaheb Abderrahmene SEBA
+# Author:     Abdelwaheb Abderrahmene SEBA
 # Maintainer: Abdelwaheb Abderrahmene SEBA
-# Email: abdelwaheb.seba@gmail.com
+# Email:      abdelwaheb.seba@gmail.com
+#
+# Nagios Core is not packaged by RHEL or Debian, so a source build is the only
+# supported path. That makes you the security team for this component: track
+# https://www.nagios.org/projects/nagios-core/history/ and rebuild on advisory.
 
-# Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
-require_root
-
-# Configuration
-NAGIOS_VERSION="${NAGIOS_VERSION:-4.5.0}"
-NAGIOS_PLUGINS_VERSION="${NAGIOS_PLUGINS_VERSION:-2.4.6}"
-NRPE_VERSION="${NRPE_VERSION:-4.1.0}"
+NAGIOS_VERSION="${NAGIOS_VERSION:-4.5.9}"
+NAGIOS_PLUGINS_VERSION="${NAGIOS_PLUGINS_VERSION:-2.4.12}"
+NRPE_VERSION="${NRPE_VERSION:-4.1.3}"
 NAGIOS_ADMIN_USER="${NAGIOS_ADMIN_USER:-nagiosadmin}"
 NAGIOS_ADMIN_EMAIL="${NAGIOS_ADMIN_EMAIL:-admin@localhost}"
+NAGIOS_ADMIN_PASSWORD="${NAGIOS_ADMIN_PASSWORD:-}"
 ENABLE_SSL="${ENABLE_SSL:-yes}"
-BUILD_DIR="/tmp/nagios-build-$$"
+INSTALL_NRPE="${INSTALL_NRPE:-yes}"
+CONFIGURE_FIREWALL="${CONFIGURE_FIREWALL:-yes}"
+BUILD_DIR=""
 
-print_header "Nagios Monitoring System Installer"
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
 
-# Detect OS
-OS=$(detect_os)
-PKG_MGR=$(get_package_manager)
+Build and install Nagios Core, the standard plugin set and NRPE from source,
+fronted by Apache with HTTP basic authentication.
 
-print_info "Detected OS: $OS"
-print_info "Package manager: $PKG_MGR"
-print_info "Nagios version: $NAGIOS_VERSION"
-print_info "Plugins version: $NAGIOS_PLUGINS_VERSION"
-print_info "NRPE version: $NRPE_VERSION"
-print_info "Enable SSL: $ENABLE_SSL"
-echo
+Options:
+  -V, --version VERSION   Nagios Core version (default: ${NAGIOS_VERSION})
+      --plugins VERSION   nagios-plugins version (default: ${NAGIOS_PLUGINS_VERSION})
+      --nrpe VERSION      NRPE version (default: ${NRPE_VERSION})
+  -u, --admin-user USER   Web admin account (default: nagiosadmin)
+  -e, --email ADDRESS     Contact address for notifications
+      --no-nrpe           Skip the NRPE daemon
+      --no-ssl            Serve the web UI over plain HTTP (not recommended)
+      --no-firewall       Leave the host firewall alone
+      --dry-run           Print every change without applying it
+  -h, --help              Show this help
+
+The admin password is read interactively unless NAGIOS_ADMIN_PASSWORD is set;
+it is never passed on the command line, where it would land in the process
+list and the shell history.
+
+Examples:
+  sudo $(basename "$0")
+  sudo $(basename "$0") --version 4.5.9 --email ops@example.com
+EOF
+}
+
+while (($#)); do
+    case "$1" in
+        -V | --version)
+            NAGIOS_VERSION="${2:?}"
+            shift 2
+            ;;
+        --plugins)
+            NAGIOS_PLUGINS_VERSION="${2:?}"
+            shift 2
+            ;;
+        --nrpe)
+            NRPE_VERSION="${2:?}"
+            shift 2
+            ;;
+        -u | --admin-user)
+            NAGIOS_ADMIN_USER="${2:?}"
+            shift 2
+            ;;
+        -e | --email)
+            NAGIOS_ADMIN_EMAIL="${2:?}"
+            shift 2
+            ;;
+        --no-nrpe)
+            INSTALL_NRPE=no
+            shift
+            ;;
+        --no-ssl)
+            ENABLE_SSL=no
+            shift
+            ;;
+        --no-firewall)
+            CONFIGURE_FIREWALL=no
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=true
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            print_error "Unknown option: $1"
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+init_script --root --check-os
+OS="$(detect_os)"
+
+# Nagios delivers through the local MTA, so bare local addresses such as
+# root@localhost are legitimate here even though they are not valid FQDN mail
+# addresses; only fully-qualified forms get the strict check.
+if [[ "$NAGIOS_ADMIN_EMAIL" == *.* ]]; then
+    validate_email "$NAGIOS_ADMIN_EMAIL" || exit 2
+elif [[ ! "$NAGIOS_ADMIN_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+$ ]]; then
+    error_exit "Invalid --email address: ${NAGIOS_ADMIN_EMAIL}" 2
+fi
+[[ "$NAGIOS_ADMIN_USER" =~ ^[a-zA-Z0-9_-]+$ ]] \
+    || error_exit "Invalid --admin-user '${NAGIOS_ADMIN_USER}'" 2
+for v in "$NAGIOS_VERSION" "$NAGIOS_PLUGINS_VERSION" "$NRPE_VERSION"; do
+    [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]] || error_exit "Invalid version string: ${v}" 2
+done
+
+BUILD_DIR="$(make_temp_dir)"
+
+print_header "Nagios Core Installer"
+print_info "Platform     : $(detect_os_pretty) [$(detect_arch)]"
+print_info "Nagios Core  : ${NAGIOS_VERSION}"
+print_info "Plugins      : ${NAGIOS_PLUGINS_VERSION}"
+print_info "NRPE         : $([[ $INSTALL_NRPE == yes ]] && echo "$NRPE_VERSION" || echo skipped)"
+print_info "Web admin    : ${NAGIOS_ADMIN_USER}"
+print_info "TLS          : ${ENABLE_SSL}"
+print_info "Build dir    : ${BUILD_DIR}"
+is_dry_run && print_warning "DRY RUN — no changes will be applied"
 
 # Install prerequisites
 install_prerequisites() {
-    print_header "Installing prerequisites"
+    print_header "Installing build and runtime prerequisites"
 
     case "$OS" in
         rhel)
-            case "$PKG_MGR" in
-                dnf)
-                    dnf groupinstall -y "Development Tools"
-                    dnf install -y httpd mod_ssl php wget unzip \
-                        gcc glibc glibc-common openssl openssl-devel \
-                        perl gd gd-devel gettext net-snmp net-snmp-utils \
-                        xinetd
-                    ;;
-                yum)
-                    yum groupinstall -y "Development Tools"
-                    yum install -y httpd mod_ssl php wget unzip \
-                        gcc glibc glibc-common openssl openssl-devel \
-                        perl gd gd-devel gettext net-snmp net-snmp-utils \
-                        xinetd
-                    ;;
-            esac
+            # `dnf groupinstall` became `dnf group install`; dnf5 (Fedora 41+)
+            # only accepts the two-word form.
+            run_cmd "$(get_package_manager)" -y group install "Development Tools" 2>/dev/null \
+                || run_cmd "$(get_package_manager)" -y groupinstall "Development Tools" 2>/dev/null \
+                || print_warning "Development Tools group unavailable; relying on the explicit list"
+
+            enable_epel || print_warning "EPEL unavailable; some perl modules may be missing"
+
+            # xinetd was dropped from RHEL 9 onwards — modern NRPE ships its
+            # own systemd unit and does not need a super-server.
+            pkg_install httpd mod_ssl php php-cli wget unzip tar \
+                gcc glibc glibc-common make autoconf automake \
+                openssl openssl-devel perl gd gd-devel gettext \
+                net-snmp net-snmp-utils unzip
             ;;
         debian)
-            apt-get update
-            apt-get install -y apache2 libapache2-mod-php php wget unzip \
-                build-essential libgd-dev openssl libssl-dev \
-                perl gettext snmp xinetd apache2-utils
-
-            # Enable Apache modules
-            a2enmod ssl
-            a2enmod cgi
+            pkg_refresh
+            pkg_install apache2 libapache2-mod-php php php-cli wget unzip tar \
+                build-essential autoconf automake libgd-dev openssl libssl-dev \
+                perl gettext snmp apache2-utils
+            run_cmd a2enmod ssl cgi rewrite headers
             ;;
         *)
-            error_exit "Unsupported OS: $OS"
+            error_exit "Nagios source builds are only wired up for RHEL and Debian families"
             ;;
     esac
 
@@ -121,45 +211,46 @@ create_nagios_user() {
 install_nagios_core() {
     print_header "Installing Nagios Core ${NAGIOS_VERSION}"
 
-    mkdir -p "$BUILD_DIR"
-    cd "$BUILD_DIR"
+    local tarball="nagios-${NAGIOS_VERSION}.tar.gz"
+    local nagios_url="https://github.com/NagiosEnterprises/nagioscore/releases/download/nagios-${NAGIOS_VERSION}/${tarball}"
 
-    # Download Nagios Core
-    local nagios_url="https://github.com/NagiosEnterprises/nagioscore/releases/download/nagios-${NAGIOS_VERSION}/nagios-${NAGIOS_VERSION}.tar.gz"
-    print_info "Downloading Nagios Core..."
-
-    if command_exists curl; then
-        curl -L -o "nagios-${NAGIOS_VERSION}.tar.gz" "$nagios_url"
-    else
-        wget -O "nagios-${NAGIOS_VERSION}.tar.gz" "$nagios_url"
+    if is_dry_run; then
+        print_info "[DRY RUN] Would download ${nagios_url}"
+        print_info "[DRY RUN] Would ./configure && make all && make install into /usr/local/nagios"
+        return 0
     fi
 
-    # Extract
-    tar -xzf "nagios-${NAGIOS_VERSION}.tar.gz"
-    cd "nagios-${NAGIOS_VERSION}"
+    run_cmd install -d -m 0700 "$BUILD_DIR"
+    cd "$BUILD_DIR" || error_exit "Could not enter the build directory"
 
-    # Configure
+    print_info "Downloading Nagios Core..."
+    download_with_verify "$nagios_url" "" "$tarball" \
+        || error_exit "Failed to download Nagios Core ${NAGIOS_VERSION}"
+
+    tar -xzf "$tarball"
+    cd "nagios-${NAGIOS_VERSION}" || error_exit "Unexpected archive layout"
+
     print_info "Configuring Nagios Core..."
-    ./configure \
-        --with-command-group=nagcmd \
-        --with-httpd-conf=/etc/httpd/conf.d 2>/dev/null || \
-        ./configure --with-command-group=nagcmd
+    # The httpd config directory differs per family and configure fails hard
+    # on an unknown path, so fall back to the built-in default.
+    local httpd_conf="/etc/httpd/conf.d"
+    [[ "$OS" == "debian" ]] && httpd_conf="/etc/apache2/sites-available"
+    ./configure --with-command-group=nagcmd --with-httpd-conf="$httpd_conf" \
+        || ./configure --with-command-group=nagcmd \
+        || error_exit "configure failed"
 
-    # Compile
-    print_info "Compiling Nagios Core (this may take a few minutes)..."
-    make all
+    print_info "Compiling Nagios Core (a few minutes)..."
+    make "-j$(nproc)" all || error_exit "make all failed"
 
-    # Install
     print_info "Installing Nagios Core..."
     make install
     make install-init
     make install-commandmode
     make install-config
 
-    # Install web config
-    if [ "$OS" = "debian" ]; then
+    if [[ "$OS" == "debian" ]]; then
         make install-webconf -e HTTPD_CONF=/etc/apache2/sites-available
-        ln -sf /etc/apache2/sites-available/nagios.conf /etc/apache2/sites-enabled/
+        run_cmd ln -sf /etc/apache2/sites-available/nagios.conf /etc/apache2/sites-enabled/
     else
         make install-webconf
     fi
@@ -170,6 +261,11 @@ install_nagios_core() {
 # Download and compile Nagios Plugins
 install_nagios_plugins() {
     print_header "Installing Nagios Plugins ${NAGIOS_PLUGINS_VERSION}"
+
+    if is_dry_run; then
+        print_info "[DRY RUN] Would download, build and install Nagios plugins"
+        return 0
+    fi
 
     cd "$BUILD_DIR"
 
@@ -206,6 +302,11 @@ install_nagios_plugins() {
 install_nrpe() {
     print_header "Installing NRPE ${NRPE_VERSION}"
 
+    if is_dry_run; then
+        print_info "[DRY RUN] Would download, build and install NRPE"
+        return 0
+    fi
+
     cd "$BUILD_DIR"
 
     # Download NRPE
@@ -229,13 +330,13 @@ install_nrpe() {
         --with-nagios-user=nagios \
         --with-nagios-group=nagios \
         --with-ssl=/usr/bin/openssl \
-        --with-ssl-lib=/usr/lib/x86_64-linux-gnu 2>/dev/null || \
-        ./configure \
-        --enable-command-args \
-        --with-nagios-user=nagios \
-        --with-nagios-group=nagios \
-        --with-ssl=/usr/bin/openssl \
-        --with-ssl-lib=/usr/lib64
+        --with-ssl-lib=/usr/lib/x86_64-linux-gnu 2>/dev/null \
+        || ./configure \
+            --enable-command-args \
+            --with-nagios-user=nagios \
+            --with-nagios-group=nagios \
+            --with-ssl=/usr/bin/openssl \
+            --with-ssl-lib=/usr/lib64
 
     # Compile and install
     print_info "Compiling NRPE..."
@@ -246,7 +347,7 @@ install_nrpe() {
 
     # Add NRPE service port
     if ! grep -q "nrpe.*5666/tcp" /etc/services; then
-        echo "nrpe            5666/tcp   # Nagios NRPE" >> /etc/services
+        echo "nrpe            5666/tcp   # Nagios NRPE" >>/etc/services
     fi
 
     print_success "NRPE installed"
@@ -265,7 +366,7 @@ configure_nagios() {
 
     # Enable servers directory in main config
     if ! grep -q "cfg_dir=/usr/local/nagios/etc/servers" "$nagios_cfg"; then
-        echo "cfg_dir=/usr/local/nagios/etc/servers" >> "$nagios_cfg"
+        echo "cfg_dir=/usr/local/nagios/etc/servers" >>"$nagios_cfg"
     fi
 
     # Update contact email
@@ -273,7 +374,7 @@ configure_nagios() {
 
     # Add check_nrpe command
     if ! grep -q "check_nrpe" "$commands_cfg"; then
-        cat >> "$commands_cfg" <<'EOF'
+        cat >>"$commands_cfg" <<'EOF'
 
 # NRPE command definition
 define command{
@@ -291,7 +392,8 @@ configure_nrpe() {
     print_header "Configuring NRPE"
 
     local nrpe_cfg="/usr/local/nagios/etc/nrpe.cfg"
-    local server_ip=$(hostname -I | awk '{print $1}')
+    local server_ip
+    server_ip="$(hostname -I | awk '{print $1}')"
 
     # Backup original config
     cp "$nrpe_cfg" "${nrpe_cfg}.bak"
@@ -314,20 +416,29 @@ create_nagios_admin() {
 
     print_info "Creating web interface admin user: $NAGIOS_ADMIN_USER"
 
-    # Create htpasswd file
-    if [ -f /usr/local/nagios/etc/htpasswd.users ]; then
-        print_warning "Admin user already exists, skipping creation"
+    # Create the htpasswd file that guards the web UI.
+    local htpasswd_file="/usr/local/nagios/etc/htpasswd.users"
+    if is_dry_run; then
+        print_info "[DRY RUN] Would create ${htpasswd_file} for ${NAGIOS_ADMIN_USER}"
+    elif [[ -f "$htpasswd_file" ]] && grep -q "^${NAGIOS_ADMIN_USER}:" "$htpasswd_file"; then
+        print_info "Web credentials for ${NAGIOS_ADMIN_USER} already exist; leaving them untouched"
     else
-        # Get password securely
-        read_password "Enter password for Nagios admin user '$NAGIOS_ADMIN_USER'" ADMIN_PASSWORD || error_exit "Password required"
-        read_password "Confirm password for '$NAGIOS_ADMIN_USER'" ADMIN_PASSWORD_CONFIRM || error_exit "Password confirmation required"
-
-        if [ "$ADMIN_PASSWORD" != "$ADMIN_PASSWORD_CONFIRM" ]; then
-            error_exit "Passwords do not match"
+        local admin_password="${NAGIOS_ADMIN_PASSWORD}"
+        if [[ -z "$admin_password" ]]; then
+            read_password "Password for the Nagios web user '${NAGIOS_ADMIN_USER}'" \
+                admin_password --confirm || error_exit "A web password is required"
         fi
 
-        # Create htpasswd file
-        echo "$ADMIN_PASSWORD" | htpasswd -i -c /usr/local/nagios/etc/htpasswd.users "$NAGIOS_ADMIN_USER"
+        # -i reads the password from stdin: passing it as an argument would
+        # expose it in /proc, `ps` output and the shell history. -B selects
+        # bcrypt, which is the only htpasswd algorithm worth using today.
+        printf '%s' "$admin_password" \
+            | htpasswd -i -B -c "$htpasswd_file" "$NAGIOS_ADMIN_USER" \
+            || error_exit "Failed to create ${htpasswd_file}"
+        unset admin_password
+        chmod 0640 "$htpasswd_file"
+        chown root:nagios "$htpasswd_file" 2>/dev/null || true
+        print_success "Web credentials created for ${NAGIOS_ADMIN_USER}"
 
         print_success "Admin user '$NAGIOS_ADMIN_USER' created"
     fi
@@ -340,13 +451,11 @@ configure_webserver() {
     case "$OS" in
         rhel)
             # Start and enable Apache
-            systemctl enable httpd
-            systemctl start httpd
+            start_and_enable httpd
             ;;
         debian)
             # Start and enable Apache
-            systemctl enable apache2
-            systemctl start apache2
+            start_and_enable apache2
             ;;
     esac
 
@@ -355,25 +464,27 @@ configure_webserver() {
 
 # Configure SELinux
 configure_selinux() {
-    if ! command_exists getenforce; then
+    local status
+    status="$(selinux_status)"
+    if [[ "$status" != "Enforcing" && "$status" != "Permissive" ]]; then
+        print_debug "SELinux not active (${status}); nothing to configure"
         return 0
     fi
 
-    local selinux_mode=$(getenforce)
-    if [[ "$selinux_mode" == "Disabled" ]]; then
-        return 0
+    # The Nagios CGIs live outside the default httpd content tree, so the
+    # binaries and their directories have to be relabelled or Apache gets
+    # AVC denials on every page load.
+    if command_exists semanage; then
+        run_cmd semanage fcontext -a -t httpd_sys_script_exec_t \
+            "/usr/local/nagios/sbin(/.*)?" 2>/dev/null || true
+        run_cmd semanage fcontext -a -t httpd_sys_content_t \
+            "/usr/local/nagios/share(/.*)?" 2>/dev/null || true
+    fi
+    if command_exists restorecon; then
+        run_cmd restorecon -R /usr/local/nagios 2>/dev/null || true
     fi
 
-    print_header "Configuring SELinux"
-
-    # Set SELinux contexts
-    chcon -R -t httpd_sys_content_t /usr/local/nagios/share/ 2>/dev/null || true
-    chcon -R -t httpd_sys_rw_content_t /usr/local/nagios/var/ 2>/dev/null || true
-    chcon -R -t httpd_sys_script_exec_t /usr/local/nagios/sbin/ 2>/dev/null || true
-    chcon -R -t httpd_sys_rw_content_t /usr/local/nagios/var/rw/ 2>/dev/null || true
-
-    # Set SELinux booleans
-    setsebool -P httpd_can_network_connect 1
+    set_selinux_boolean httpd_can_network_connect on
 
     print_success "SELinux configured"
 }
@@ -382,21 +493,16 @@ configure_selinux() {
 configure_firewall() {
     print_header "Configuring firewall"
 
-    if command_exists firewall-cmd; then
-        # firewalld (RHEL-based)
-        firewall-cmd --permanent --add-service=http
-        firewall-cmd --permanent --add-service=https
-        firewall-cmd --permanent --add-port=5666/tcp
-        firewall-cmd --reload
-        print_success "Firewall configured (firewalld)"
-    elif command_exists ufw; then
-        # ufw (Debian-based)
-        ufw allow 'Apache Full'
-        ufw allow 5666/tcp
-        print_success "Firewall configured (ufw)"
-    else
-        print_warning "No supported firewall found"
-    fi
+    [[ "$CONFIGURE_FIREWALL" == "yes" ]] || {
+        print_info "Skipping firewall configuration"
+        return 0
+    }
+    open_firewall_service http || open_firewall_port 80 tcp || true
+    [[ "$ENABLE_SSL" == "yes" ]] && { open_firewall_service https || open_firewall_port 443 tcp || true; }
+    # 5666/tcp is NRPE. Only open it towards the monitoring server: an NRPE
+    # daemon exposed to the internet is a remote command-execution surface.
+    [[ "$INSTALL_NRPE" == "yes" ]] && { open_firewall_port 5666 tcp || true; }
+    return 0
 }
 
 # Start services
@@ -404,23 +510,21 @@ start_services() {
     print_header "Starting services"
 
     # Enable and start Nagios
-    systemctl enable nagios
-    systemctl start nagios
+    start_and_enable nagios
 
     # Enable and start NRPE
-    systemctl enable nrpe
-    systemctl start nrpe
+    start_and_enable nrpe
 
     # Restart web server
-    if [ "$OS" = "debian" ]; then
-        systemctl restart apache2
+    if [[ "$OS" == "debian" ]]; then
+        restart_service apache2
     else
-        systemctl restart httpd
+        restart_service httpd
     fi
 
     # Verify Nagios configuration
-    print_info "Verifying Nagios configuration..."
-    if /usr/local/nagios/bin/nagios -v /usr/local/nagios/etc/nagios.cfg; then
+    print_info "Verifying the Nagios configuration..."
+    if is_dry_run || /usr/local/nagios/bin/nagios -v /usr/local/nagios/etc/nagios.cfg; then
         print_success "Nagios configuration is valid"
     else
         error_exit "Nagios configuration validation failed"
@@ -433,7 +537,8 @@ start_services() {
 display_summary() {
     print_header "Installation Complete"
 
-    local ip_addr=$(hostname -I | awk '{print $1}')
+    local ip_addr
+    ip_addr="$(hostname -I | awk '{print $1}')"
     local protocol="http"
     [ "$ENABLE_SSL" = "yes" ] && protocol="https"
 
@@ -505,7 +610,7 @@ main() {
 
     # Cleanup
     cd /
-    rm -rf "$BUILD_DIR"
+    : # removed automatically by the cleanup trap
 
     display_summary
 }

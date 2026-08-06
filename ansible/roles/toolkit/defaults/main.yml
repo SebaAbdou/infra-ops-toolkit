@@ -1,0 +1,41 @@
+---
+# Where the toolkit lands on managed hosts.
+toolkit_install_path: /opt/infra-ops-toolkit
+
+# control_node : copy from the checkout Ansible is running out of (default —
+#                managed hosts need no network access and always run the exact
+#                revision the operator has)
+# git          : clone on the target (useful for air-gapped control nodes with
+#                an internal Git mirror)
+toolkit_source: control_node
+
+# Repository root on the control node, resolved from this role's own location
+# so the play works no matter which directory ansible-playbook was invoked from.
+toolkit_source_dir: "{{ role_path }}/../../.."
+
+toolkit_repo: https://github.com/SebaAbdou/infra-ops-toolkit.git
+toolkit_version: main
+
+# Directories copied to the target. lib/ is mandatory: everything sources it.
+toolkit_components:
+  - lib
+  - installation_scripts
+  - server_management
+  - utilities
+  - python-scripts
+
+# Packages the shared library needs before any installer will run.
+toolkit_dependencies: "{{ _toolkit_dependencies[ansible_facts['os_family']] | default(_toolkit_dependencies['Debian']) }}"
+
+toolkit_add_to_path: true
+
+# Continue past the end-of-life platform warning.
+toolkit_allow_unsupported: false
+
+# Passed into every installer invocation so the interactive prompts do not
+# block a playbook run that has no TTY.
+toolkit_env:
+  ASSUME_YES: "true"
+  LOG_LEVEL: "{{ 'debug' if ansible_verbosity | int >= 2 else 'info' }}"
+  NO_COLOR: "1"
+  IOT_ALLOW_UNSUPPORTED: "{{ toolkit_allow_unsupported | lower }}"
