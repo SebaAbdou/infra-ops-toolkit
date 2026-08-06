@@ -9,6 +9,7 @@ This document provides guidelines and instructions for contributing to this proj
 - [Coding Standards](#coding-standards)
 - [Testing](#testing)
 - [Submitting Changes](#submitting-changes)
+- [Branches](#branches)
 
 ## How Can I Contribute?
 
@@ -46,29 +47,30 @@ Enhancement suggestions are welcome. Please provide:
 ### Prerequisites
 
 - Bash 4.0+ or compatible shell
-- Python 3.9+ (for Python scripts)
-- ShellCheck (for linting)
-- BATS (for testing)
+- Python 3.9+ (3.13 is what CI lints and formats against)
+- ShellCheck and shfmt (shell linting and formatting)
+- bats (shell testing)
+- Terraform 1.9+ and ansible-core, only if you touch those layers
 
 ### Initial Setup
 
 ```bash
-# Clone the repository
 git clone https://github.com/SebaAbdou/infra-ops-toolkit.git
 cd infra-ops-toolkit
 
-# Install ShellCheck
-sudo dnf install ShellCheck  # RHEL/CentOS/Rocky/AlmaLinux
-sudo apt install shellcheck  # Debian/Ubuntu
+# Python tooling: ruff, mypy, pytest, ansible-lint, yamllint
+make install-dev
 
-# Install BATS
-git clone https://github.com/bats-core/bats-core.git
-cd bats-core
-sudo ./install.sh /usr/local
+# System tooling
+sudo dnf install -y ShellCheck bats   # RHEL/Rocky/AlmaLinux/Fedora
+sudo apt install -y shellcheck bats   # Debian/Ubuntu
+go install mvdan.cc/sh/v3/cmd/shfmt@latest
 
-# Install Python development dependencies
-pip install pytest pytest-cov black flake8
+make help    # every available target
 ```
+
+Formatting and linting are ruff's job now; `black` and `flake8` are no longer
+used anywhere in this repository.
 
 ## Coding Standards
 
@@ -259,15 +261,55 @@ feat(backup): add S3 support for remote backups
 
 1. **Update documentation** if adding features
 2. **Add tests** for new functionality
-3. **Run linters**:
+3. **Run everything CI runs**, in one command:
    ```bash
-   shellcheck installation_scripts/*.sh server_management/*.sh utilities/*.sh
-   black python-scripts/*.py
-   flake8 python-scripts/*.py
+   make check
    ```
-4. **Run tests**:
-   ```bash
-   bats tests/*.sh
-   pytest tests/
-   ```
-5. **Update CHANGELOG.md** with your changes
+   That covers ShellCheck, shfmt, bats, ruff, mypy, pytest, ansible-lint,
+   yamllint and `terraform fmt`/`validate`/`test`. Run `make dry-run` as well
+   if you touched an installer: it exercises all nine of them without changing
+   anything on the machine.
+4. **Update CHANGELOG.md** with your changes
+
+A pull request needs a green **CI passed** check before it can merge. That
+single check aggregates every job in `ci.yml`, so branch protection stays a
+one-line rule instead of a list that drifts every time a job is added.
+
+## Branches
+
+`main` is the only long-lived branch, and it is always releasable: every
+commit on it has passed the full matrix.
+
+Everything else is short-lived and deleted once merged.
+
+| Prefix | Opened by | Purpose |
+| --- | --- | --- |
+| `feature/`, `fix/`, `docs/` | you | One change, one branch, deleted after merge |
+| `dependabot/` | Dependabot | Automated dependency and action bumps, see below |
+
+If you see a branch that fits neither pattern, it is a leftover and can be
+deleted.
+
+### Automated dependency updates
+
+`.github/dependabot.yml` watches four ecosystems and opens a pull request when
+something it tracks falls behind:
+
+| Ecosystem | Scope | Cadence |
+| --- | --- | --- |
+| `github-actions` | every `uses:` in `.github/workflows/` | Weekly, Monday |
+| `pip` | the Python tooling in `pyproject.toml` | Weekly |
+| `terraform` | provider constraints in `modules/network` and `modules/compute` | Monthly |
+
+Pinned versions go stale silently, and a workflow that quietly runs a
+three-year-old action is a supply-chain problem nobody gets an alert about.
+Dependabot is what turns that silence into a pull request.
+
+Treat its pull requests like any other: CI runs against them, and a bump that
+breaks the matrix shows up as a red check rather than a surprise on `main`.
+A major-version bump deserves a look at the upstream release notes before
+merging; a patch bump with green CI does not.
+
+Several bumps can be applied in a single commit instead of merging each pull
+request separately. Dependabot notices the dependency is already current and
+closes its own pull request on the next run.

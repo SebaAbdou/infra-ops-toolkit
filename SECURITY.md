@@ -129,6 +129,24 @@ weekly, so a CVE published after a merge is still found:
   stopping firewalld/ufw, `PermitRootLogin yes`, `PasswordAuthentication yes`,
   `chmod 777`, `--break-system-packages`, and SSH/RDP open to `0.0.0.0/0`.
 
+## Supply chain
+
+Every third-party GitHub Action is pinned to a version tag rather than a
+moving branch. An action referenced as `@master` executes whatever its
+maintainer pushed most recently, with write access to the workflow's token and
+no review step between their commit and your CI run.
+
+`.github/dependabot.yml` keeps those pins from rotting. It watches the actions
+in `.github/workflows/`, the Python tooling in `pyproject.toml`, and the
+provider constraints in the Terraform modules, and opens a pull request when
+one falls behind. Full CI, including the nine-distribution matrix, runs against
+every one of those pull requests, so a bump that breaks something is a red
+check rather than a bad merge.
+
+The tradeoff is deliberate: pinning stops an upstream compromise from reaching
+this repository silently, and Dependabot stops the pin from becoming an
+unpatched CVE nobody noticed. Neither is sufficient alone.
+
 ## Operating advice
 
 1. **Dry-run first.** `DRY_RUN=true` prints every change without applying one.

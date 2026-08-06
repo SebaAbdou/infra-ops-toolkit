@@ -310,7 +310,10 @@ make dry-run       # exercise all 9 installers, changing nothing
 make help          # every target
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and
+`main` is the only long-lived branch and every commit on it has passed the full
+matrix. Dependabot opens the `dependabot/*` branches on its own to bump actions,
+Python tooling and Terraform providers; see
+[CONTRIBUTING.md](CONTRIBUTING.md#branches) for how they are handled and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the layers fit together.
 
 ---
