@@ -13,11 +13,12 @@ set -euo pipefail
 
 # Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
-require_root
+# Standard preamble: exit/interrupt traps, rich ERR backtrace, root check,
+# and a fail-fast platform gate (override with IOT_ALLOW_UNSUPPORTED=true).
+init_script --root --check-os
 
 # Configuration
 NEW_HOSTNAME="${1:-}"
@@ -96,19 +97,56 @@ Valid examples:
     print_success "Hostname format is valid"
 }
 
-# Detect cloud provider
+# Detect the cloud provider from the link-local metadata service.
+#
+# AWS IMDSv1 (unauthenticated GET) is disabled by default on new accounts and
+# is being retired, so IMDSv2 is tried first: PUT a token, then present it on
+# every read. The IMDSv1 path is kept only as a fallback for older instances.
 detect_cloud_provider() {
-    local cloud="none"
+    local cloud="none" imds="http://169.254.169.254"
 
-    # AWS
-    if curl -s --max-time 2 http://169.254.169.254/latest/meta-data/instance-id &>/dev/null; then
-        cloud="aws"
-    # Azure
-    elif curl -s --max-time 2 -H "Metadata:true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01" &>/dev/null; then
-        cloud="azure"
-    # GCP
-    elif curl -s --max-time 2 -H "Metadata-Flavor: Google" http://169.254.169.254/computeMetadata/v1/instance/id &>/dev/null; then
-        cloud="gcp"
+    command_exists curl || {
+        echo "$cloud"
+        return 0
+    }
+
+    # --- AWS (IMDSv2 first) ---
+    local token
+    token="$(curl -fsS --max-time 2 -X PUT "${imds}/latest/api/token" \
+        -H "X-aws-ec2-metadata-token-ttl-seconds: 60" 2>/dev/null)" || token=""
+    if [[ -n "$token" ]]; then
+        if curl -fsS --max-time 2 -H "X-aws-ec2-metadata-token: ${token}" \
+            "${imds}/latest/meta-data/instance-id" >/dev/null 2>&1; then
+            echo "aws"
+            return 0
+        fi
+    elif curl -fsS --max-time 2 "${imds}/latest/meta-data/instance-id" >/dev/null 2>&1; then
+        echo "aws"
+        return 0
+    fi
+
+    # --- Azure ---
+    if curl -fsS --max-time 2 -H "Metadata:true" \
+        "${imds}/metadata/instance?api-version=2023-07-01" >/dev/null 2>&1; then
+        echo "azure"
+        return 0
+    fi
+
+    # --- Google Cloud ---
+    if curl -fsS --max-time 2 -H "Metadata-Flavor: Google" \
+        "${imds}/computeMetadata/v1/instance/id" >/dev/null 2>&1; then
+        echo "gcp"
+        return 0
+    fi
+
+    # --- Hetzner / DigitalOcean / OpenStack (config-drive style) ---
+    if curl -fsS --max-time 2 "${imds}/metadata/v1/id" >/dev/null 2>&1; then
+        echo "digitalocean"
+        return 0
+    fi
+    if curl -fsS --max-time 2 "${imds}/openstack/latest/meta_data.json" >/dev/null 2>&1; then
+        echo "openstack"
+        return 0
     fi
 
     echo "$cloud"
@@ -131,7 +169,8 @@ backup_configs() {
 
     print_header "Backing up configuration files"
 
-    local backup_dir="/root/hostname_backup_$(date +%Y%m%d_%H%M%S)"
+    local backup_dir
+    backup_dir="/root/hostname_backup_$(date +%Y%m%d_%H%M%S)"
     mkdir -p "$backup_dir"
 
     # Backup /etc/hostname if it exists
@@ -172,14 +211,14 @@ change_hostname_manual() {
     case "$OS" in
         rhel)
             # Update /etc/hostname
-            echo "$NEW_HOSTNAME" > /etc/hostname
+            echo "$NEW_HOSTNAME" >/etc/hostname
 
             # Update /etc/sysconfig/network (RHEL 6/7)
             if [ -f /etc/sysconfig/network ]; then
                 if grep -q "^HOSTNAME=" /etc/sysconfig/network; then
                     sed -i "s/^HOSTNAME=.*/HOSTNAME=$NEW_HOSTNAME/" /etc/sysconfig/network
                 else
-                    echo "HOSTNAME=$NEW_HOSTNAME" >> /etc/sysconfig/network
+                    echo "HOSTNAME=$NEW_HOSTNAME" >>/etc/sysconfig/network
                 fi
             fi
 
@@ -189,7 +228,7 @@ change_hostname_manual() {
 
         debian)
             # Update /etc/hostname
-            echo "$NEW_HOSTNAME" > /etc/hostname
+            echo "$NEW_HOSTNAME" >/etc/hostname
 
             # Set hostname for current session
             hostname "$NEW_HOSTNAME"
@@ -216,7 +255,8 @@ update_hosts_file() {
     local hosts_file="/etc/hosts"
 
     # Get primary IP address
-    local primary_ip=$(ip -4 addr show | grep "inet" | grep -v "127.0.0.1" | head -1 | awk '{print $2}' | cut -d/ -f1)
+    local primary_ip
+    primary_ip="$(ip -4 addr show | grep "inet" | grep -v "127.0.0.1" | head -1 | awk '{print $2}' | cut -d/ -f1)"
 
     if [ -z "$primary_ip" ]; then
         primary_ip="127.0.1.1"
@@ -231,14 +271,15 @@ update_hosts_file() {
     # Add new hostname entry if not present
     if ! grep -q "[[:space:]]${NEW_HOSTNAME}[[:space:]]*$\|[[:space:]]${NEW_HOSTNAME}$" "$hosts_file"; then
         # Extract short hostname (without domain)
-        local short_hostname=$(echo "$NEW_HOSTNAME" | cut -d. -f1)
+        local short_hostname
+        short_hostname="$(echo "$NEW_HOSTNAME" | cut -d. -f1)"
 
         if [[ "$NEW_HOSTNAME" == *.* ]]; then
             # FQDN - add both FQDN and short name
-            echo "$primary_ip    $NEW_HOSTNAME $short_hostname" >> "$hosts_file"
+            echo "$primary_ip    $NEW_HOSTNAME $short_hostname" >>"$hosts_file"
         else
             # Short name only
-            echo "$primary_ip    $NEW_HOSTNAME" >> "$hosts_file"
+            echo "$primary_ip    $NEW_HOSTNAME" >>"$hosts_file"
         fi
 
         print_success "Updated /etc/hosts with new hostname"
@@ -259,34 +300,27 @@ restart_network_services() {
 
     case "$OS" in
         rhel)
-            local rhel_major=$(rpm -E %{rhel})
-
-            if [ "$rhel_major" -ge 8 ]; then
-                # RHEL 8+ uses NetworkManager
-                if systemctl is-active --quiet NetworkManager; then
-                    systemctl restart NetworkManager
-                    print_success "NetworkManager restarted"
-                fi
+            # NetworkManager has been the only supported network stack since
+            # RHEL 8; the legacy `network` service no longer exists.
+            if service_is_active NetworkManager; then
+                restart_service NetworkManager
             else
-                # RHEL 7
-                if systemctl is-active --quiet NetworkManager; then
-                    systemctl restart NetworkManager
-                    print_success "NetworkManager restarted"
-                fi
-                if systemctl is-active --quiet network; then
-                    systemctl restart network
-                    print_success "Network service restarted"
-                fi
+                print_info "NetworkManager is not running; nothing to restart"
             fi
             ;;
 
         debian)
-            if systemctl is-active --quiet NetworkManager; then
-                systemctl restart NetworkManager
-                print_success "NetworkManager restarted"
-            elif systemctl is-active --quiet networking; then
-                systemctl restart networking
-                print_success "Networking service restarted"
+            # Ubuntu 18.04+ and Debian 12+ use systemd-networkd via netplan on
+            # servers, NetworkManager on desktops, and ifupdown only on legacy
+            # installs. Restart whichever is actually running.
+            if service_is_active NetworkManager; then
+                restart_service NetworkManager
+            elif service_is_active systemd-networkd; then
+                restart_service systemd-networkd
+            elif service_is_active networking; then
+                restart_service networking
+            else
+                print_info "No managed network service is running; nothing to restart"
             fi
             ;;
     esac
@@ -330,9 +364,13 @@ handle_cloud_provider() {
     if [ -f /etc/cloud/cloud.cfg ]; then
         if ! grep -q "preserve_hostname: true" /etc/cloud/cloud.cfg; then
             print_info "Updating cloud-init configuration..."
-            echo "" >> /etc/cloud/cloud.cfg
-            echo "# Preserve hostname set by administrator" >> /etc/cloud/cloud.cfg
-            echo "preserve_hostname: true" >> /etc/cloud/cloud.cfg
+            # Without this, cloud-init resets the hostname from instance
+            # metadata on the next boot and silently undoes this change.
+            {
+                echo ""
+                echo "# Preserve hostname set by administrator"
+                echo "preserve_hostname: true"
+            } >>/etc/cloud/cloud.cfg
             print_success "Added 'preserve_hostname: true' to /etc/cloud/cloud.cfg"
         fi
     fi
@@ -342,7 +380,8 @@ handle_cloud_provider() {
 verify_hostname() {
     print_header "Verifying hostname change"
 
-    local current=$(get_current_hostname)
+    local current
+    current="$(get_current_hostname)"
 
     if [ "$current" = "$NEW_HOSTNAME" ]; then
         print_success "Hostname successfully changed to: $NEW_HOSTNAME"
@@ -360,7 +399,8 @@ display_summary() {
     print_header "Hostname Change Complete"
 
     local OLD_HOSTNAME="$1"
-    local current=$(get_current_hostname)
+    local current
+    current="$(get_current_hostname)"
 
     print_success "Hostname changed successfully!"
     echo
@@ -395,7 +435,8 @@ main() {
     validate_hostname_format
 
     # Get current hostname
-    local OLD_HOSTNAME=$(get_current_hostname)
+    local OLD_HOSTNAME
+    OLD_HOSTNAME="$(get_current_hostname)"
     print_info "Current hostname: $OLD_HOSTNAME"
     echo
 
@@ -406,7 +447,8 @@ main() {
     fi
 
     # Detect cloud provider
-    local cloud_provider=$(detect_cloud_provider)
+    local cloud_provider
+    cloud_provider="$(detect_cloud_provider)"
     if [ "$cloud_provider" != "none" ]; then
         print_info "Cloud provider detected: $cloud_provider"
         echo

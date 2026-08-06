@@ -1,0 +1,13 @@
+# Follow `source` directives so lib/common.sh is analysed in context rather
+# than reported as an unresolvable include.
+external-sources=true
+
+# Every script sources lib/common.sh, whose functions are then "unassigned"
+# from ShellCheck's point of view in some call paths.
+disable=SC1091
+
+# Colour variables are assigned in a conditional block and used everywhere.
+disable=SC2034
+
+source-path=SCRIPTDIR
+source-path=SCRIPTDIR/../lib

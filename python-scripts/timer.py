@@ -13,13 +13,14 @@ Email: abdelwaheb.seba@gmail.com
 
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import statistics
 import subprocess
 import sys
 import time
-from typing import List, Dict, Any, Optional
 
 
 class BenchmarkResult:
@@ -28,7 +29,7 @@ class BenchmarkResult:
     def __init__(self, command: str, iterations: int):
         self.command = command
         self.iterations = iterations
-        self.times: List[float] = []
+        self.times: list[float] = []
         self.success_count = 0
         self.failure_count = 0
 
@@ -40,35 +41,36 @@ class BenchmarkResult:
         else:
             self.failure_count += 1
 
-    def get_statistics(self) -> Dict[str, float]:
+    def get_statistics(self) -> dict[str, float]:
         """Calculate timing statistics."""
         if not self.times:
             return {}
 
         return {
-            'min': min(self.times),
-            'max': max(self.times),
-            'mean': statistics.mean(self.times),
-            'median': statistics.median(self.times),
-            'stdev': statistics.stdev(self.times) if len(self.times) > 1 else 0.0,
-            'total': sum(self.times)
+            "min": min(self.times),
+            "max": max(self.times),
+            "mean": statistics.mean(self.times),
+            "median": statistics.median(self.times),
+            "stdev": statistics.stdev(self.times) if len(self.times) > 1 else 0.0,
+            "total": sum(self.times),
         }
 
     def format_time(self, seconds: float) -> str:
         """Format time in human-readable format."""
         if seconds < 0.001:
             return f"{seconds * 1_000_000:.2f} μs"
-        elif seconds < 1:
+        if seconds < 1:
             return f"{seconds * 1000:.2f} ms"
-        elif seconds < 60:
+        if seconds < 60:
             return f"{seconds:.3f} s"
-        else:
-            minutes = int(seconds // 60)
-            secs = seconds % 60
-            return f"{minutes}m {secs:.2f}s"
+        minutes = int(seconds // 60)
+        secs = seconds % 60
+        return f"{minutes}m {secs:.2f}s"
 
 
-def run_command(command: str, shell: bool = True, timeout: Optional[int] = None) -> tuple[float, bool, str]:
+def run_command(
+    command: str, shell: bool = True, timeout: int | None = None
+) -> tuple[float, bool, str]:
     """
     Run a command and measure its execution time.
 
@@ -79,12 +81,7 @@ def run_command(command: str, shell: bool = True, timeout: Optional[int] = None)
 
     try:
         result = subprocess.run(
-            command,
-            shell=shell,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=True
+            command, shell=shell, capture_output=True, text=True, timeout=timeout, check=True
         )
         elapsed = time.time() - start_time
         return (elapsed, True, result.stdout)
@@ -106,8 +103,8 @@ def benchmark_command(
     command: str,
     iterations: int = 1,
     warmup: int = 0,
-    timeout: Optional[int] = None,
-    verbose: bool = False
+    timeout: int | None = None,
+    verbose: bool = False,
 ) -> BenchmarkResult:
     """
     Benchmark a command over multiple iterations.
@@ -126,7 +123,7 @@ def benchmark_command(
 
     # Warmup runs
     if warmup > 0 and verbose:
-        print(f"  Warmup: {warmup} iteration(s)...", end='', flush=True)
+        print(f"  Warmup: {warmup} iteration(s)...", end="", flush=True)
 
     for _ in range(warmup):
         run_command(command, timeout=timeout)
@@ -137,7 +134,7 @@ def benchmark_command(
     # Actual benchmark runs
     for i in range(iterations):
         if verbose and iterations > 1:
-            print(f"  Iteration {i + 1}/{iterations}...", end='', flush=True)
+            print(f"  Iteration {i + 1}/{iterations}...", end="", flush=True)
 
         elapsed, success, output = run_command(command, timeout=timeout)
         result.add_time(elapsed, success)
@@ -151,7 +148,7 @@ def benchmark_command(
     return result
 
 
-def format_text_output(results: List[BenchmarkResult], compare: bool = False) -> str:
+def format_text_output(results: list[BenchmarkResult], compare: bool = False) -> str:
     """Format benchmark results as text."""
     lines = []
 
@@ -161,14 +158,14 @@ def format_text_output(results: List[BenchmarkResult], compare: bool = False) ->
         lines.append("")
 
         # Find fastest
-        fastest_mean = min(r.get_statistics().get('mean', float('inf')) for r in results)
+        fastest_mean = min(r.get_statistics().get("mean", float("inf")) for r in results)
 
         for result in results:
             stats = result.get_statistics()
             if not stats:
                 continue
 
-            mean_time = stats['mean']
+            mean_time = stats["mean"]
             ratio = mean_time / fastest_mean if fastest_mean > 0 else 0
 
             lines.append(f"Command: {result.command}")
@@ -193,7 +190,7 @@ def format_text_output(results: List[BenchmarkResult], compare: bool = False) ->
                 lines.append(f"  Maximum:    {result.format_time(stats['max'])}")
                 lines.append(f"  Mean:       {result.format_time(stats['mean'])}")
                 lines.append(f"  Median:     {result.format_time(stats['median'])}")
-                if stats['stdev'] > 0:
+                if stats["stdev"] > 0:
                     lines.append(f"  Std Dev:    {result.format_time(stats['stdev'])}")
                 lines.append(f"  Total:      {result.format_time(stats['total'])}")
 
@@ -206,7 +203,7 @@ def format_text_output(results: List[BenchmarkResult], compare: bool = False) ->
     return "\n".join(lines)
 
 
-def format_json_output(results: List[BenchmarkResult]) -> str:
+def format_json_output(results: list[BenchmarkResult]) -> str:
     """Format benchmark results as JSON."""
     output = []
 
@@ -214,12 +211,12 @@ def format_json_output(results: List[BenchmarkResult]) -> str:
         stats = result.get_statistics()
 
         data = {
-            'command': result.command,
-            'iterations': result.iterations,
-            'success_count': result.success_count,
-            'failure_count': result.failure_count,
-            'times': result.times,
-            'statistics': stats
+            "command": result.command,
+            "iterations": result.iterations,
+            "success_count": result.success_count,
+            "failure_count": result.failure_count,
+            "times": result.times,
+            "statistics": stats,
         }
 
         output.append(data)
@@ -227,7 +224,7 @@ def format_json_output(results: List[BenchmarkResult]) -> str:
     return json.dumps(output if len(output) > 1 else output[0], indent=2)
 
 
-def format_csv_output(results: List[BenchmarkResult]) -> str:
+def format_csv_output(results: list[BenchmarkResult]) -> str:
     """Format benchmark results as CSV."""
     lines = []
 
@@ -246,7 +243,7 @@ def format_csv_output(results: List[BenchmarkResult]) -> str:
 def main():
     """Main entry point."""
     parser = argparse.ArgumentParser(
-        description='Benchmark command execution time',
+        description="Benchmark command execution time",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -256,59 +253,28 @@ Examples:
   %(prog)s --compare "cmd1" "cmd2"          # Compare two commands
   %(prog)s -n 100 --warmup 5 "echo test"    # 5 warmup + 100 iterations
   %(prog)s --csv "ls" > results.csv         # Export to CSV
-        """
+        """,
     )
 
-    parser.add_argument(
-        'commands',
-        nargs='+',
-        help='Command(s) to benchmark'
-    )
+    parser.add_argument("commands", nargs="+", help="Command(s) to benchmark")
 
     parser.add_argument(
-        '-n', '--iterations',
-        type=int,
-        default=1,
-        help='Number of iterations to run (default: 1)'
+        "-n", "--iterations", type=int, default=1, help="Number of iterations to run (default: 1)"
     )
 
-    parser.add_argument(
-        '--warmup',
-        type=int,
-        default=0,
-        help='Number of warmup runs (default: 0)'
-    )
+    parser.add_argument("--warmup", type=int, default=0, help="Number of warmup runs (default: 0)")
 
     parser.add_argument(
-        '--timeout',
-        type=int,
-        default=None,
-        help='Command timeout in seconds (default: none)'
+        "--timeout", type=int, default=None, help="Command timeout in seconds (default: none)"
     )
 
-    parser.add_argument(
-        '--compare',
-        action='store_true',
-        help='Compare multiple commands'
-    )
+    parser.add_argument("--compare", action="store_true", help="Compare multiple commands")
 
-    parser.add_argument(
-        '--json',
-        action='store_true',
-        help='Output in JSON format'
-    )
+    parser.add_argument("--json", action="store_true", help="Output in JSON format")
 
-    parser.add_argument(
-        '--csv',
-        action='store_true',
-        help='Output in CSV format'
-    )
+    parser.add_argument("--csv", action="store_true", help="Output in CSV format")
 
-    parser.add_argument(
-        '-v', '--verbose',
-        action='store_true',
-        help='Show detailed progress'
-    )
+    parser.add_argument("-v", "--verbose", action="store_true", help="Show detailed progress")
 
     args = parser.parse_args()
 
@@ -333,7 +299,7 @@ Examples:
             iterations=args.iterations,
             warmup=args.warmup,
             timeout=args.timeout,
-            verbose=args.verbose
+            verbose=args.verbose,
         )
         results.append(result)
 
@@ -353,5 +319,5 @@ Examples:
     return 1 if total_failures > 0 else 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     sys.exit(main())

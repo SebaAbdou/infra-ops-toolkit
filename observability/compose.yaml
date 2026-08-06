@@ -1,0 +1,109 @@
+# Local observability stack for the infra-ops-toolkit metrics exporter.
+#
+#   docker compose -f observability/compose.yaml up -d
+#   # or: podman-compose -f observability/compose.yaml up -d
+#
+#   Grafana:    http://localhost:3000  (admin / admin on first login)
+#   Prometheus: http://localhost:9090
+#
+# On the host, feed metrics in with:
+#   sudo ./server_management/system_stats.sh --textfile
+#   sudo systemctl enable --now infra-ops-metrics.timer
+#
+# This is a demo stack. It binds to localhost, ships no TLS and no
+# authentication in front of Prometheus, do not expose it as-is.
+
+name: infra-ops-observability
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.6.0
+    container_name: iot-prometheus
+    restart: unless-stopped
+    user: "65534:65534"          # nobody: the image's data dir is owned by it
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle       # POST /-/reload picks up rule changes
+      - --web.console.libraries=/usr/share/prometheus/console_libraries
+      - --web.console.templates=/usr/share/prometheus/consoles
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    container_name: iot-node-exporter
+    restart: unless-stopped
+    # The exporter needs the host's namespaces to report the host, not the
+    # container. Without pid: host the process and mount metrics describe an
+    # empty sandbox and every dashboard reads as an idle machine.
+    pid: host
+    network_mode: host
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/host/root
+      - --collector.textfile.directory=/host/textfile
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run/credentials)($$|/)
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/root:ro,rslave
+      # Where system_stats.sh --textfile writes its .prom file.
+      - /var/lib/node_exporter/textfile_collector:/host/textfile:ro
+
+  pushgateway:
+    image: prom/pushgateway:v1.11.1
+    container_name: iot-pushgateway
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --persistence.file=/data/pushgateway.store
+      - --persistence.interval=5m
+    volumes:
+      - pushgateway-data:/data
+    ports:
+      - "127.0.0.1:9091:9091"
+
+  grafana:
+    image: grafana/grafana:12.2.0
+    container_name: iot-grafana
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-admin}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_INSTALL_PLUGINS: ""
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://localhost:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  prometheus-data:
+  pushgateway-data:
+  grafana-data:

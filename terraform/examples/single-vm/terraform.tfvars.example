@@ -1,0 +1,19 @@
+# Copy to terraform.tfvars and fill in.
+region      = "eu-west-3"
+name        = "iot-demo"
+environment = "demo"
+owner       = "abdelwaheb"
+
+instance_type = "t3.small"
+site_domain   = "demo.example.com"
+
+# Pin to a release tag rather than tracking main.
+toolkit_ref = "main"
+
+ssh_public_keys = [
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyReplaceMe you@example.com",
+]
+
+# Leave empty to rely on SSM Session Manager. If you do open SSH, scope it to
+# your own address: the compute module rejects 0.0.0.0/0 outright.
+ssh_allowed_cidrs = []

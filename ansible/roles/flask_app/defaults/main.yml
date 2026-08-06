@@ -1,0 +1,13 @@
+---
+# Domain the application is served on. Required.
+flask_app_domain: ""
+
+# Git repository to deploy. Empty scaffolds a working demo application.
+flask_app_repo: ""
+
+# auto = (2 x CPU) + 1, Gunicorn's own sizing guidance for sync workers
+flask_app_workers: auto
+
+flask_app_python_bin: python3
+flask_app_install_nginx: true
+flask_app_enable_ssl: false

@@ -1,0 +1,74 @@
+---
+# Wires system_stats.sh into Prometheus via a systemd timer.
+
+- name: Install node_exporter
+  ansible.builtin.package:
+    name: "{{ 'prometheus-node-exporter' if ansible_facts['os_family'] == 'Debian' else 'node_exporter' }}"
+    state: present
+  when: metrics_install_node_exporter | bool
+  register: metrics_node_exporter
+  failed_when: false
+
+- name: Create the textfile collector directory
+  ansible.builtin.file:
+    path: "{{ metrics_textfile_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the metrics collection unit
+  ansible.builtin.template:
+    src: infra-ops-metrics.service.j2
+    dest: /etc/systemd/system/infra-ops-metrics.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart metrics timer
+
+- name: Install the metrics collection timer
+  ansible.builtin.template:
+    src: infra-ops-metrics.timer.j2
+    dest: /etc/systemd/system/infra-ops-metrics.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart metrics timer
+
+- name: Enable the metrics timer
+  ansible.builtin.systemd_service:
+    name: infra-ops-metrics.timer
+    state: started
+    enabled: true
+    daemon_reload: true
+  when: not ansible_check_mode
+
+- name: Run the collector once so the first scrape has data
+  ansible.builtin.systemd_service:
+    name: infra-ops-metrics.service
+    state: started
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Confirm the metrics file was produced
+  ansible.builtin.stat:
+    path: "{{ metrics_textfile_dir }}/{{ metrics_prefix }}_system_stats.prom"
+  register: metrics_file
+  # The oneshot unit returns before the rename always lands on a busy host.
+  retries: 5
+  delay: 2
+  until: metrics_file.stat.exists
+  when: not ansible_check_mode
+
+- name: Report the metrics endpoint
+  ansible.builtin.debug:
+    msg: >-
+      Metrics written to
+      {{ metrics_textfile_dir }}/{{ metrics_prefix }}_system_stats.prom
+      ({{ metrics_file.stat.size | default(0) }} bytes). Point node_exporter at
+      {{ metrics_textfile_dir }} with --collector.textfile.directory.
+  when: not ansible_check_mode

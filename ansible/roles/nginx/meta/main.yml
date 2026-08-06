@@ -1,0 +1,23 @@
+---
+galaxy_info:
+  role_name: nginx
+  namespace: sebaabdou
+  author: Abdelwaheb Abderrahmene SEBA
+  description: Install Nginx and provision a hardened virtual host via install_nginx.sh.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: EL
+      versions: ["9", "10"]
+    - name: Fedora
+      versions: ["all"]
+    - name: Ubuntu
+      versions: ["jammy", "noble"]
+    - name: Debian
+      versions: ["bookworm", "trixie"]
+  galaxy_tags:
+    - web
+    - nginx
+
+dependencies:
+  - role: toolkit

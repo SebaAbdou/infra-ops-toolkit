@@ -1,0 +1,89 @@
+---
+# Read-only fleet audit. Makes no changes: it gathers the toolkit's own system
+# facts from every host and writes a consolidated report on the control node.
+#
+#   ansible-playbook -i inventory/hosts.yml playbooks/audit.yml
+
+- name: Audit the fleet
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    audit_report_path: "{{ playbook_dir }}/../reports"
+
+  tasks:
+    - name: Ensure the toolkit is present
+      ansible.builtin.stat:
+        path: "{{ toolkit_install_path }}/server_management/system_stats.sh"
+      register: toolkit_present
+
+    - name: Deploy the toolkit where it is missing
+      ansible.builtin.include_role:
+        name: toolkit
+      when: not toolkit_present.stat.exists
+
+    - name: Collect system facts
+      ansible.builtin.command:
+        cmd: "{{ toolkit_install_path }}/server_management/system_stats.sh --format json"
+      register: audit_json
+      changed_when: false
+      environment: "{{ toolkit_env }}"
+      check_mode: false
+
+    - name: Parse the collected facts
+      ansible.builtin.set_fact:
+        audit_facts: "{{ audit_json.stdout | from_json }}"
+
+    - name: Flag hosts with an unenforced mandatory access control policy
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: SELinux is
+          {{ audit_facts.security.selinux }} and AppArmor is
+          {{ audit_facts.security.apparmor }}.
+      when:
+        - audit_facts.security.selinux not in ['Enforcing']
+        - audit_facts.security.apparmor not in ['enabled']
+
+    - name: Flag hosts with no active firewall
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: no active host firewall."
+      when: audit_facts.security.firewall in ['none', 'firewalld-inactive', 'ufw-inactive']
+
+    - name: Flag hosts awaiting a reboot
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: updates installed but not running, reboot pending."
+      when: audit_facts.security.reboot_required | bool
+
+    - name: Flag hosts low on disk
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: / is {{ audit_facts.disk.root_used_percent }}% full."
+      when: audit_facts.disk.root_used_percent | int > 85
+
+- name: Write the consolidated report
+  hosts: localhost
+  gather_facts: false
+  become: false
+
+  vars:
+    audit_report_path: "{{ playbook_dir }}/../reports"
+
+  tasks:
+    - name: Ensure the report directory exists
+      ansible.builtin.file:
+        path: "{{ audit_report_path }}"
+        state: directory
+        mode: "0755"
+
+    - name: Render the fleet audit report
+      ansible.builtin.copy:
+        dest: "{{ audit_report_path }}/fleet-audit.json"
+        mode: "0644"
+        content: >-
+          {{ dict(ansible_play_hosts_all
+                  | map('extract', hostvars, 'audit_facts')
+                  | list
+                  | zip(ansible_play_hosts_all)
+                  | map('reverse') | map('list') | list)
+             | to_nice_json }}
+      when: groups['all'] | length > 0

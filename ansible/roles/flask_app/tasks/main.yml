@@ -1,0 +1,52 @@
+---
+# Deploy a Flask application behind Gunicorn and Nginx via install_flask.sh.
+#
+# The role is a thin, idempotent wrapper: the installer script owns the logic,
+# and this role owns when it runs, what it is given, and how failure surfaces.
+
+- name: Validate role variables
+  block:
+    - name: Assert a domain was supplied
+      ansible.builtin.assert:
+        that: flask_app_domain | length > 0
+        fail_msg: "flask_app_domain must be set."
+        quiet: true
+
+- name: Run install_flask.sh
+  ansible.builtin.command:
+    argv: >-
+      {{ [toolkit_install_path ~ '/installation_scripts/install_flask.sh']
+         + (['--repo', flask_app_repo] if flask_app_repo | length > 0 else [])
+       + (['--workers', flask_app_workers | string] if flask_app_workers != 'auto' else [])
+       + ['--python', flask_app_python_bin]
+       + ([] if flask_app_install_nginx else ['--no-nginx'])
+       + (['--ssl'] if flask_app_enable_ssl else [])
+       + [flask_app_domain] }}
+    creates: "/etc/systemd/system/{{ flask_app_domain.split('.')[0] }}.service"
+  environment: "{{ toolkit_env }}"
+  register: flask_app_installer_result
+  changed_when: flask_app_installer_result.rc == 0
+  # `creates` makes this a no-op on a converged host, so a non-zero return
+  # here always means the installer genuinely failed.
+  failed_when: flask_app_installer_result.rc != 0
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Show what the installer would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would run install_flask.sh
+      {{ ((['--repo', flask_app_repo] if flask_app_repo | length > 0 else [])
+       + (['--workers', flask_app_workers | string] if flask_app_workers != 'auto' else [])
+       + ['--python', flask_app_python_bin]
+       + ([] if flask_app_install_nginx else ['--no-nginx'])
+       + (['--ssl'] if flask_app_enable_ssl else [])
+       + [flask_app_domain] ) | join(' ') }}
+  when: ansible_check_mode
+
+- name: Confirm the Gunicorn unit is running
+  ansible.builtin.systemd_service:
+    name: "{{ flask_app_domain.split('.')[0] }}.service"
+    state: started
+    enabled: true
+  when: not ansible_check_mode

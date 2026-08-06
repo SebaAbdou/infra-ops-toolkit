@@ -1,0 +1,15 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    uid: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # Must match the global scrape_interval, or range queries silently
+      # under-sample and rate() returns gaps.
+      timeInterval: 15s
+      httpMethod: POST

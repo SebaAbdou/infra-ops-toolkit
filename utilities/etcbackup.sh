@@ -13,17 +13,18 @@ set -euo pipefail
 
 # Source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
 
-# Setup
-trap cleanup_on_exit EXIT
-require_root
+# Standard preamble: exit/interrupt traps, rich ERR backtrace, root check,
+# and a fail-fast platform gate (override with IOT_ALLOW_UNSUPPORTED=true).
+init_script --root --check-os
 
 # Configuration - optimized defaults for /etc backups
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 COMPRESSION="${COMPRESSION:-gz}"
 VERIFY="${VERIFY:-yes}"
-RETENTION_DAYS="${RETENTION_DAYS:-90}"  # Keep /etc backups longer (90 days)
+RETENTION_DAYS="${RETENTION_DAYS:-90}" # Keep /etc backups longer (90 days)
 
 print_header "/etc Directory Backup"
 

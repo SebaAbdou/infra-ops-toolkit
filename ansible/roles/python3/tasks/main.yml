@@ -1,0 +1,53 @@
+---
+# Install Python 3 from packages or source via install_python3.sh.
+#
+# The role is a thin, idempotent wrapper: the installer script owns the logic,
+# and this role owns when it runs, what it is given, and how failure surfaces.
+
+- name: Validate role variables
+  block:
+    - name: Warn about shadowing the system interpreter
+      ansible.builtin.debug:
+        msg: >-
+          python3_make_default=true will put a locally built interpreter ahead of
+          the vendor's on PATH. Distribution tooling (dnf, firewalld, cloud-init)
+          is written against the vendor's Python and can break.
+      when: python3_make_default | bool
+
+- name: Run install_python3.sh
+  ansible.builtin.command:
+    argv: >-
+      {{ [toolkit_install_path ~ '/installation_scripts/install_python3.sh']
+         + ['--method', python3_method, '--prefix', python3_prefix]
+       + (['--make-default'] if python3_make_default else [])
+       + ([] if python3_install_pipx else ['--no-pipx'])
+       + [python3_version] }}
+  environment: "{{ toolkit_env }}"
+  register: python3_installer_result
+  changed_when: python3_installer_result.rc == 0
+  # `creates` makes this a no-op on a converged host, so a non-zero return
+  # here always means the installer genuinely failed.
+  failed_when: python3_installer_result.rc != 0
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Show what the installer would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would run install_python3.sh
+      {{ (['--method', python3_method, '--prefix', python3_prefix]
+       + (['--make-default'] if python3_make_default else [])
+       + ([] if python3_install_pipx else ['--no-pipx'])
+       + [python3_version] ) | join(' ') }}
+  when: ansible_check_mode
+
+- name: Report the interpreter in use
+  ansible.builtin.command:
+    cmd: python3 --version
+  register: python3_installed
+  changed_when: false
+  check_mode: false
+
+- name: Show the resolved version
+  ansible.builtin.debug:
+    msg: "{{ python3_installed.stdout }}"

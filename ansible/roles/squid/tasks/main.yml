@@ -1,0 +1,65 @@
+---
+# Install a Squid proxy via install_squid.sh.
+#
+# The role is a thin, idempotent wrapper: the installer script owns the logic,
+# and this role owns when it runs, what it is given, and how failure surfaces.
+
+- name: Validate role variables
+  block:
+    - name: Assert the proxy mode is valid
+      ansible.builtin.assert:
+        that: squid_mode in ['forward', 'transparent', 'reverse']
+        fail_msg: "squid_mode must be forward, transparent or reverse."
+        quiet: true
+
+    - name: Warn when no client network is restricted
+      ansible.builtin.debug:
+        msg: >-
+          squid_allowed_network is empty. Set it to the smallest CIDR covering
+          your clients: open proxies are found and abused within hours.
+      when: squid_allowed_network | length == 0
+
+- name: Run install_squid.sh
+  ansible.builtin.command:
+    argv: >-
+      {{ [toolkit_install_path ~ '/installation_scripts/install_squid.sh']
+         + ['--port', squid_port | string, '--mode', squid_mode]
+       + (['--network', squid_allowed_network] if squid_allowed_network | length > 0 else [])
+       + (['--backend', squid_backend_host, '--backend-port', squid_backend_port | string] if squid_mode == 'reverse' else [])
+       + (['--cache-size', squid_cache_size_mb | string] if squid_enable_cache else ['--no-cache'])
+       + ([] if squid_configure_firewall else ['--no-firewall']) }}
+    creates: "/etc/squid/squid.conf"
+  environment: "{{ toolkit_env }}"
+  register: squid_installer_result
+  changed_when: squid_installer_result.rc == 0
+  # `creates` makes this a no-op on a converged host, so a non-zero return
+  # here always means the installer genuinely failed.
+  failed_when: squid_installer_result.rc != 0
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Show what the installer would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would run install_squid.sh
+      {{ (['--port', squid_port | string, '--mode', squid_mode]
+       + (['--network', squid_allowed_network] if squid_allowed_network | length > 0 else [])
+       + (['--backend', squid_backend_host, '--backend-port', squid_backend_port | string] if squid_mode == 'reverse' else [])
+       + (['--cache-size', squid_cache_size_mb | string] if squid_enable_cache else ['--no-cache'])
+       + ([] if squid_configure_firewall else ['--no-firewall']) ) | join(' ') }}
+  when: ansible_check_mode
+
+- name: Ensure squid is enabled and running
+  ansible.builtin.systemd_service:
+    name: squid
+    state: started
+    enabled: true
+  when: not ansible_check_mode
+
+- name: Verify the Squid configuration parses
+  ansible.builtin.command:
+    cmd: squid -k parse
+  register: squid_config_test
+  changed_when: false
+  failed_when: squid_config_test.rc != 0
+  check_mode: false

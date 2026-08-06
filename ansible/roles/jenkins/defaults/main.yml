@@ -1,0 +1,17 @@
+---
+# lts (recommended) or weekly
+jenkins_channel: lts
+jenkins_port: 8080
+
+# Jenkins LTS 2.555.1 (May 2026) requires Java 21 or newer and dropped Java 17.
+jenkins_java_version: 21
+
+jenkins_home: /var/lib/jenkins
+jenkins_heap: ""            # e.g. "2g" -> -Xmx2g
+jenkins_configure_firewall: true
+
+# Disable the setup wizard when the controller is configured as code (JCasC).
+jenkins_skip_setup_wizard: false
+
+# Seconds to wait for the controller to answer on its port after install.
+jenkins_startup_timeout: 180

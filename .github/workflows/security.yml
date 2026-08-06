@@ -1,0 +1,176 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, so a CVE published after a merge is still found. Runs on Monday
+    # morning UTC rather than at midnight, when everyone's cron collides.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Secret scanning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # gitleaks needs the full history to scan every commit, not just the tip.
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  iac:
+    name: IaC misconfiguration scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trivy config scan (Terraform, Ansible, Dockerfiles)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: sarif
+          output: trivy-config.sarif
+          severity: CRITICAL,HIGH,MEDIUM
+          # Report, do not block: findings surface in the Security tab.
+          exit-code: "0"
+
+      - name: Upload the results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+
+      - name: Checkov Terraform policy checks
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: terraform/
+          framework: terraform
+          quiet: true
+          soft_fail: true
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+
+      - name: Upload the Checkov results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
+
+  filesystem:
+    name: Dependency and filesystem scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-fs.sarif
+          severity: CRITICAL,HIGH
+
+      - name: Upload the results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+
+  shell-security:
+    name: Shell security review
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ShellCheck
+        run: sudo apt-get update -qq && sudo apt-get install -y shellcheck
+
+      - name: Flag the security-relevant ShellCheck classes as errors
+        run: |
+          set -euo pipefail
+          # SC2086  unquoted expansion: word splitting and globbing
+          # SC2046  unquoted command substitution
+          # SC2115  ${VAR}/ in an rm path: one empty variable from rm -rf /
+          # SC2164  cd without || exit: later commands run in the wrong place
+          # SC2181  checking $? indirectly instead of the command itself
+          mapfile -t scripts < <(find . -name '*.sh' -not -path './.git/*' | sort)
+          shellcheck --external-sources --severity=warning \
+            --include=SC2086,SC2046,SC2115,SC2164,SC2181 \
+            --format=gcc "${scripts[@]}"
+
+      - name: Reject patterns that would weaken a host
+        run: |
+          set -euo pipefail
+
+          # A match may be waived with an `iot-security-ok:` comment on the
+          # offending line or on the line directly above it. The justification
+          # then lives next to the code and shows up in review, instead of
+          # being buried in an allowlist file nobody reads.
+          check() {
+            local pattern="$1" reason="$2" found=0
+
+            while IFS= read -r file; do
+              awk -v pat="$pattern" -v f="$file" '
+                { lines[NR] = $0 }
+                $0 ~ pat {
+                  if ($0 ~ /iot-security-ok:/) next
+                  if (NR > 1 && lines[NR-1] ~ /iot-security-ok:/) next
+                  if (NR > 2 && lines[NR-2] ~ /iot-security-ok:/) next
+                  printf "%s:%d: %s\n", f, NR, $0
+                  hit = 1
+                }
+                END { exit hit ? 1 : 0 }
+              ' "$file" || found=1
+            done < <(find . -type f \( -name '*.sh' -o -name '*.yml' -o -name '*.tf' \) \
+                       -not -path './.git/*' -not -path './.github/*')
+
+            if (( found )); then
+              echo "::error::${reason}"
+              fail=1
+            fi
+          }
+
+          fail=0
+          check 'curl[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh' \
+            'curl-pipe-to-shell executes an unverified remote script.'
+          check '(curl[[:space:]]+[^|]*(-k|--insecure)|wget[^|]*--no-check-certificate)' \
+            'TLS verification disabled on a download.'
+          check 'setenforce[[:space:]]+0|SELINUX=disabled' \
+            'Disabling SELinux masks a misconfiguration instead of fixing it.'
+          check 'systemctl[[:space:]]+(stop|disable)[[:space:]]+(firewalld|ufw)' \
+            'Disabling the host firewall.'
+          check 'PermitRootLogin[[:space:]]+yes|PasswordAuthentication[[:space:]]+yes' \
+            'SSH configuration weakened.'
+          check 'chmod[[:space:]]+(-[a-zA-Z]+[[:space:]]+)?777' \
+            'World-writable permissions.'
+          check 'pip[[:space:]]+install[^|]*--break-system-packages' \
+            'Overwriting distribution-owned Python files (PEP 668 violation).'
+          check '0\.0\.0\.0/0.*(22|3389)' \
+            'SSH or RDP exposed to the entire internet.'
+
+          exit "$fail"

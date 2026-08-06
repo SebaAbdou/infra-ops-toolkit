@@ -27,9 +27,9 @@ Before creating bug reports, check existing issues to avoid duplicates. When cre
 
 Enhancement suggestions are welcome. Please provide:
 
-- **Clear use case** — why is this needed?
-- **Proposed solution** — how should it work?
-- **Alternatives considered** — what other approaches did you evaluate?
+- **Clear use case**: why is this needed?
+- **Proposed solution**: how should it work?
+- **Alternatives considered**: what other approaches did you evaluate?
 
 ### Pull Requests
 

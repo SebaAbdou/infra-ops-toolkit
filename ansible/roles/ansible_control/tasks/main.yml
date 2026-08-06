@@ -1,0 +1,46 @@
+---
+# Turn a host into an Ansible control node via install_ansible.sh.
+#
+# The role is a thin, idempotent wrapper: the installer script owns the logic,
+# and this role owns when it runs, what it is given, and how failure surfaces.
+
+- name: Run install_ansible.sh
+  ansible.builtin.command:
+    argv: >-
+      {{ [toolkit_install_path ~ '/installation_scripts/install_ansible.sh']
+         + ['--method', ansible_control_method, '--type', ansible_control_type,
+          '--version', ansible_control_version]
+       + (['--venv', ansible_control_venv_path] if ansible_control_method == 'venv' else [])
+       + ([] if ansible_control_install_collections else ['--no-collections'])
+       + ([] if ansible_control_write_global_config else ['--no-global-config']) }}
+    creates: "/etc/ansible/ansible.cfg"
+  environment: "{{ toolkit_env }}"
+  register: ansible_control_installer_result
+  changed_when: ansible_control_installer_result.rc == 0
+  # `creates` makes this a no-op on a converged host, so a non-zero return
+  # here always means the installer genuinely failed.
+  failed_when: ansible_control_installer_result.rc != 0
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Show what the installer would do (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      Would run install_ansible.sh
+      {{ (['--method', ansible_control_method, '--type', ansible_control_type,
+          '--version', ansible_control_version]
+       + (['--venv', ansible_control_venv_path] if ansible_control_method == 'venv' else [])
+       + ([] if ansible_control_install_collections else ['--no-collections'])
+       + ([] if ansible_control_write_global_config else ['--no-global-config']) ) | join(' ') }}
+  when: ansible_check_mode
+
+- name: Report the installed Ansible version
+  ansible.builtin.command:
+    cmd: ansible --version
+  register: ansible_control_version_out
+  changed_when: false
+  check_mode: false
+
+- name: Show it
+  ansible.builtin.debug:
+    msg: "{{ ansible_control_version_out.stdout_lines[0] }}"

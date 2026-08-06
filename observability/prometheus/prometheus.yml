@@ -1,0 +1,52 @@
+# Prometheus configuration for the infra-ops-toolkit demo stack.
+#
+# The toolkit does not run its own exporter daemon. `system_stats.sh --textfile`
+# writes a .prom file into the node_exporter textfile collector directory, so
+# every toolkit metric arrives on the existing node_exporter scrape with the
+# same instance labels: no extra port, no extra process to supervise.
+
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    monitor: infra-ops-toolkit
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: []
+      # Point this at your Alertmanager, e.g.:
+      #  - targets: ['alertmanager:9093']
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # node_exporter must be started with:
+  #   --collector.textfile.directory=/var/lib/node_exporter/textfile_collector
+  - job_name: node
+    static_configs:
+      - targets: ['node-exporter:9100']
+        labels:
+          environment: demo
+    relabel_configs:
+      # Strip the port so `instance` reads as a hostname in dashboards.
+      - source_labels: [__address__]
+        regex: '([^:]+)(:[0-9]+)?'
+        target_label: instance
+        replacement: '${1}'
+
+  # Optional: hosts that push instead of being scraped (short-lived VMs,
+  # anything behind NAT). Run system_stats.sh --push against a Pushgateway.
+  - job_name: pushgateway
+    honor_labels: true          # keep the instance label the pusher set
+    static_configs:
+      - targets: ['pushgateway:9091']
+
+  # Optional: portcheck.py --format prometheus written to the same textfile
+  # directory turns the scanner into a synthetic reachability check.

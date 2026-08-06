@@ -1,0 +1,18 @@
+---
+# Domain for the virtual host. Required, the installer refuses to run without it.
+nginx_domain: ""
+
+# static | proxy | flask
+nginx_app_type: static
+nginx_backend_port: 8080
+
+# distro   : the vendor's package, patched by the distribution's security team
+# upstream : nginx.org stable packages, newer but you own the CVE tracking
+nginx_source: distro
+
+nginx_enable_ssl: false
+nginx_ssl_email: ""
+nginx_configure_firewall: true
+
+# Skip the installer when the vhost file already exists.
+nginx_force_reconfigure: false

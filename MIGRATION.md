@@ -5,7 +5,7 @@ Guide for migrating from old script locations to new ones.
 ## Overview
 
 Scripts have been reorganized:
-- Works on RHEL 8/9, Rocky, AlmaLinux, Ubuntu 20.04+, Debian 11+
+- Works on RHEL-family 9/10, Fedora 41+, Ubuntu 22.04/24.04/26.04 LTS, Debian 12/13
 - No hardcoded credentials
 - Shared functions in `lib/common.sh`
 - Multiple output formats (text/JSON/CSV)
@@ -253,8 +253,8 @@ JENKINS_VERSION=lts|weekly
 APP_TYPE=static|proxy|flask
 ENABLE_SSL=yes
 DOMAIN_NAME=example.com
-PYTHON_VERSION=3.12.7
-SALT_VERSION=3006
+PYTHON_VERSION=3.13.7
+SALT_VERSION=3007
 MINION_ID=server01
 ```
 

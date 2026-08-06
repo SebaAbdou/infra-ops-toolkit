@@ -1,0 +1,32 @@
+version: 2
+
+updates:
+  # Pinned action SHAs and versions go stale silently; this is the only thing
+  # that keeps a supply-chain fix from sitting unnoticed in a workflow file.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: [dependencies, ci]
+    commit-message:
+      prefix: "ci"
+
+  - package-ecosystem: terraform
+    directory: /terraform/modules/network
+    schedule:
+      interval: monthly
+    labels: [dependencies, terraform]
+
+  - package-ecosystem: terraform
+    directory: /terraform/modules/compute
+    schedule:
+      interval: monthly
+    labels: [dependencies, terraform]
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    labels: [dependencies, python]

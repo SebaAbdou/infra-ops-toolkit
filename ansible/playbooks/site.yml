@@ -1,0 +1,111 @@
+---
+# Full-fleet convergence. Each play targets a group that may legitimately be
+# empty, so the whole file is safe to run against a partial inventory.
+#
+#   ansible-playbook -i inventory/hosts.yml playbooks/site.yml
+#   ansible-playbook -i inventory/hosts.yml playbooks/site.yml --check --diff
+#   ansible-playbook -i inventory/hosts.yml playbooks/site.yml --tags web
+#   ansible-playbook -i inventory/hosts.yml playbooks/site.yml --limit staging
+
+- name: Baseline, deploy the toolkit everywhere
+  hosts: all
+  become: true
+  gather_facts: true
+  tags: [always, baseline]
+
+  roles:
+    - role: toolkit
+
+  post_tasks:
+    - name: Collect a system inventory snapshot
+      ansible.builtin.command:
+        cmd: "{{ toolkit_install_path }}/server_management/system_stats.sh --format json"
+      register: system_snapshot
+      changed_when: false
+      environment: "{{ toolkit_env }}"
+      check_mode: false
+      when: baseline_collect_inventory | default(true)
+
+    - name: Write the snapshot back to the control node
+      ansible.builtin.copy:
+        content: "{{ system_snapshot.stdout }}"
+        dest: "{{ playbook_dir }}/../inventory-snapshots/{{ inventory_hostname }}.json"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      when:
+        - baseline_collect_inventory | default(true)
+        - system_snapshot.stdout is defined
+
+- name: Observability, publish metrics to Prometheus
+  hosts: monitored
+  become: true
+  tags: [monitoring, metrics]
+
+  roles:
+    - role: metrics
+
+- name: Web tier
+  hosts: webservers
+  become: true
+  tags: [web]
+
+  roles:
+    - role: nginx
+
+- name: Application tier
+  hosts: appservers
+  become: true
+  tags: [app, flask]
+
+  roles:
+    - role: flask_app
+
+- name: CI/CD controllers
+  hosts: jenkins
+  become: true
+  tags: [ci, jenkins]
+
+  roles:
+    - role: jenkins
+
+- name: Configuration management (masters)
+  hosts: salt_masters
+  become: true
+  tags: [config-management, salt]
+
+  roles:
+    - role: salt_master
+
+- name: Configuration management (minions)
+  hosts: salt_minions
+  become: true
+  tags: [config-management, salt]
+
+  vars:
+    # Take the master address straight from the inventory so the two never
+    # drift apart. Override salt_minion_master to point somewhere else.
+    salt_minion_master: >-
+      {{ salt_minion_master
+         | default(hostvars[groups['salt_masters'][0]]['ansible_host']
+                   | default(groups['salt_masters'][0]), true) }}
+
+  roles:
+    - role: salt_minion
+
+- name: Proxy tier
+  hosts: proxies
+  become: true
+  tags: [proxy, squid]
+
+  roles:
+    - role: squid
+
+- name: Monitoring servers
+  hosts: nagios
+  become: true
+  tags: [monitoring, nagios]
+
+  roles:
+    - role: nagios
