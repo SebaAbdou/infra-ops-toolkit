@@ -233,35 +233,38 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # Every prep line installs python3: these base images are minimal and
+      # fedora:43, debian:12/13 and ubuntu:26.04 ship without it, which would
+      # silently skip the JSON validation below rather than run it.
       matrix:
         include:
           - image: rockylinux/rockylinux:10
             family: rhel
-            prep: dnf install -y bash findutils procps-ng util-linux iproute
+            prep: dnf install -y bash findutils procps-ng util-linux iproute python3
           - image: rockylinux/rockylinux:9
             family: rhel
-            prep: dnf install -y bash findutils procps-ng util-linux iproute
+            prep: dnf install -y bash findutils procps-ng util-linux iproute python3
           - image: almalinux:10
             family: rhel
-            prep: dnf install -y bash findutils procps-ng util-linux iproute
+            prep: dnf install -y bash findutils procps-ng util-linux iproute python3
           - image: fedora:43
             family: rhel
-            prep: dnf install -y bash findutils procps-ng util-linux iproute
+            prep: dnf install -y bash findutils procps-ng util-linux iproute python3
           - image: ubuntu:26.04
             family: debian
-            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2
+            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2 python3
           - image: ubuntu:24.04
             family: debian
-            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2
+            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2 python3
           - image: ubuntu:22.04
             family: debian
-            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2
+            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2 python3
           - image: debian:13
             family: debian
-            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2
+            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2 python3
           - image: debian:12
             family: debian
-            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2
+            prep: apt-get update && apt-get install -y bash findutils procps util-linux iproute2 python3
 
     container:
       image: ${{ matrix.image }}
@@ -340,6 +343,11 @@ jobs:
             ./server_management/system_stats.sh --format "$fmt" --no-public-ip
             echo "::endgroup::"
           done
+          # Never let a missing interpreter turn into a skipped assertion.
+          command -v python3 >/dev/null || {
+            echo "::error::python3 is missing on ${{ matrix.image }}; the JSON check cannot run"
+            exit 1
+          }
           ./server_management/system_stats.sh --format json --no-public-ip \
             | python3 -m json.tool >/dev/null
           echo "JSON output is well-formed"
