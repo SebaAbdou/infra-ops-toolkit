@@ -178,30 +178,27 @@ install_prerequisites() {
 create_nagios_user() {
     print_header "Creating Nagios user and group"
 
-    # Create nagios user if doesn't exist
-    if ! id nagios &>/dev/null; then
-        useradd -m -s /bin/bash nagios
-        print_success "User 'nagios' created"
-    else
+    if id nagios &>/dev/null; then
         print_info "User 'nagios' already exists"
-    fi
-
-    # Create nagcmd group if doesn't exist
-    if ! getent group nagcmd &>/dev/null; then
-        groupadd nagcmd
-        print_success "Group 'nagcmd' created"
     else
-        print_info "Group 'nagcmd' already exists"
+        run_cmd useradd -m -s /bin/bash nagios
+        print_success "User 'nagios' created"
     fi
 
-    # Add nagios user to nagcmd group
-    usermod -a -G nagcmd nagios
+    if getent group nagcmd &>/dev/null; then
+        print_info "Group 'nagcmd' already exists"
+    else
+        run_cmd groupadd nagcmd
+        print_success "Group 'nagcmd' created"
+    fi
 
-    # Add web server user to nagcmd group
+    run_cmd usermod -a -G nagcmd nagios
+
+    # The web server needs the group to reach the external command file.
     if getent passwd apache &>/dev/null; then
-        usermod -a -G nagcmd apache
+        run_cmd usermod -a -G nagcmd apache
     elif getent passwd www-data &>/dev/null; then
-        usermod -a -G nagcmd www-data
+        run_cmd usermod -a -G nagcmd www-data
     fi
 
     print_success "Nagios user and group configured"
@@ -357,6 +354,14 @@ install_nrpe() {
 configure_nagios() {
     print_header "Configuring Nagios"
 
+    # These edits patch files that `make install-config` lays down. The source
+    # build is skipped under --dry-run, so there is nothing here to edit.
+    if is_dry_run; then
+        print_info "[DRY RUN] Would enable /usr/local/nagios/etc/servers, set the"
+        print_info "[DRY RUN] contact address to ${NAGIOS_ADMIN_EMAIL} and add check_nrpe"
+        return 0
+    fi
+
     local nagios_cfg="/usr/local/nagios/etc/nagios.cfg"
     local contacts_cfg="/usr/local/nagios/etc/objects/contacts.cfg"
     local commands_cfg="/usr/local/nagios/etc/objects/commands.cfg"
@@ -390,6 +395,11 @@ EOF
 # Configure NRPE
 configure_nrpe() {
     print_header "Configuring NRPE"
+
+    if is_dry_run; then
+        print_info "[DRY RUN] Would allow command arguments and add this host to allowed_hosts"
+        return 0
+    fi
 
     local nrpe_cfg="/usr/local/nagios/etc/nrpe.cfg"
     local server_ip

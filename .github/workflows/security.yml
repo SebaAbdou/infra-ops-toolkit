@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Trivy config scan (Terraform, Ansible, Dockerfiles)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@0.36.0
         with:
           scan-type: config
           scan-ref: .
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -125,52 +125,68 @@ jobs:
 
       - name: Reject patterns that would weaken a host
         run: |
-          set -euo pipefail
+          python3 - <<'GATE'
+          import re, subprocess, sys
+          from pathlib import Path
 
-          # A match may be waived with an `iot-security-ok:` comment on the
-          # offending line or on the line directly above it. The justification
-          # then lives next to the code and shows up in review, instead of
-          # being buried in an allowlist file nobody reads.
-          check() {
-            local pattern="$1" reason="$2" found=0
+          # Written in Python rather than awk on purpose: passing a regex
+          # through `awk -v` sends it through awk's own escape processing
+          # first, so `\|` arrives as a bare alternation. gawk and mawk
+          # disagree about that, which makes the same gate pass on one runner
+          # and fire spuriously on another.
+          CHECKS = [
+              (r"curl[^|]*\|\s*(sudo\s+)?(ba)?sh",
+               "curl-pipe-to-shell executes an unverified remote script."),
+              (r"curl\s+[^|]*(-k|--insecure)|wget[^|]*--no-check-certificate",
+               "TLS verification disabled on a download."),
+              (r"setenforce\s+0|SELINUX=disabled",
+               "Disabling SELinux masks a misconfiguration instead of fixing it."),
+              (r"systemctl\s+(stop|disable)\s+(firewalld|ufw)",
+               "Disabling the host firewall."),
+              (r"PermitRootLogin\s+yes|PasswordAuthentication\s+yes",
+               "SSH configuration weakened."),
+              (r"chmod\s+(-[a-zA-Z]+\s+)?777",
+               "World-writable permissions."),
+              (r"pip\s+install[^|]*--break-system-packages",
+               "Overwriting distribution-owned Python files (PEP 668 violation)."),
+              (r"0\.0\.0\.0/0.*\b(22|3389)\b",
+               "SSH or RDP exposed to the entire internet."),
+          ]
 
-            while IFS= read -r file; do
-              awk -v pat="$pattern" -v f="$file" '
-                { lines[NR] = $0 }
-                $0 ~ pat {
-                  if ($0 ~ /iot-security-ok:/) next
-                  if (NR > 1 && lines[NR-1] ~ /iot-security-ok:/) next
-                  if (NR > 2 && lines[NR-2] ~ /iot-security-ok:/) next
-                  printf "%s:%d: %s\n", f, NR, $0
-                  hit = 1
-                }
-                END { exit hit ? 1 : 0 }
-              ' "$file" || found=1
-            done < <(find . -type f \( -name '*.sh' -o -name '*.yml' -o -name '*.tf' \) \
-                       -not -path './.git/*' -not -path './.github/*')
+          # A match is waived by an `iot-security-ok:` comment on the offending
+          # line or on one of the two lines above it, so the justification sits
+          # next to the code and shows up in review.
+          WAIVER = "iot-security-ok:"
 
-            if (( found )); then
-              echo "::error::${reason}"
-              fail=1
-            fi
-          }
+          files = [
+              Path(f) for f in subprocess.run(
+                  ["git", "ls-files", "*.sh", "*.yml", "*.yaml", "*.tf", "*.tftpl"],
+                  capture_output=True, text=True, check=True).stdout.split()
+              if not f.startswith(".github/")
+          ]
 
-          fail=0
-          check 'curl[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh' \
-            'curl-pipe-to-shell executes an unverified remote script.'
-          check '(curl[[:space:]]+[^|]*(-k|--insecure)|wget[^|]*--no-check-certificate)' \
-            'TLS verification disabled on a download.'
-          check 'setenforce[[:space:]]+0|SELINUX=disabled' \
-            'Disabling SELinux masks a misconfiguration instead of fixing it.'
-          check 'systemctl[[:space:]]+(stop|disable)[[:space:]]+(firewalld|ufw)' \
-            'Disabling the host firewall.'
-          check 'PermitRootLogin[[:space:]]+yes|PasswordAuthentication[[:space:]]+yes' \
-            'SSH configuration weakened.'
-          check 'chmod[[:space:]]+(-[a-zA-Z]+[[:space:]]+)?777' \
-            'World-writable permissions.'
-          check 'pip[[:space:]]+install[^|]*--break-system-packages' \
-            'Overwriting distribution-owned Python files (PEP 668 violation).'
-          check '0\.0\.0\.0/0.*(22|3389)' \
-            'SSH or RDP exposed to the entire internet.'
+          failed = False
+          for pattern, reason in CHECKS:
+              rx = re.compile(pattern)
+              hits = []
+              for path in files:
+                  try:
+                      lines = path.read_text(encoding="utf-8").splitlines()
+                  except (OSError, UnicodeDecodeError):
+                      continue
+                  for n, line in enumerate(lines):
+                      if not rx.search(line):
+                          continue
+                      window = lines[max(0, n - 2):n + 1]
+                      if any(WAIVER in w for w in window):
+                          continue
+                      hits.append(f"{path}:{n + 1}: {line.strip()}")
+              if hits:
+                  print("\n".join(hits))
+                  print(f"::error::{reason}")
+                  failed = True
 
-          exit "$fail"
+          if failed:
+              sys.exit(1)
+          print(f"Pattern gate clean across {len(files)} tracked file(s).")
+          GATE
