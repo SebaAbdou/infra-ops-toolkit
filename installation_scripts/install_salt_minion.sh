@@ -20,7 +20,7 @@ SALT_REPO_DEB="https://packages.broadcom.com/artifactory/saltproject-deb/"
 SALT_GPG_KEY="https://packages.broadcom.com/artifactory/api/security/keypair/SaltProjectKey/public"
 
 SALT_MASTER="${SALT_MASTER:-}"
-MINION_ID="${MINION_ID:-$(hostname -f 2>/dev/null || hostname)}"
+MINION_ID="${MINION_ID:-}"
 SALT_VERSION="${SALT_VERSION:-latest}"
 MASTER_FINGERPRINT="${MASTER_FINGERPRINT:-}"
 START_MINION="${START_MINION:-yes}"
@@ -96,6 +96,9 @@ done
 
 init_script --root --check-os
 OS="$(detect_os)"
+
+# Resolved after the library loads, so get_fqdn is available.
+MINION_ID="${MINION_ID:-$(get_fqdn)}"
 
 [[ -n "$SALT_MASTER" ]] || {
     print_error "A master host or IP is required"

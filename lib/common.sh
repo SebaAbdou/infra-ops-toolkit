@@ -443,8 +443,13 @@ add_apt_repo() {
     local keyring="/etc/apt/keyrings/${name}.gpg"
     local sources="/etc/apt/sources.list.d/${name}.sources"
 
-    require_command curl
-    require_command gpg gnupg
+    # Only demand the tools on a run that will actually use them. A dry run
+    # downloads nothing, and aborting it on a missing curl would stop the
+    # operator from ever seeing the plan.
+    if ! is_dry_run; then
+        require_command curl
+        require_command gpg gnupg
+    fi
 
     print_info "Adding APT repository '${name}' (${uri} ${suite})"
 
@@ -1180,6 +1185,23 @@ get_private_ip() {
     fi
     print_error "Failed to detect private IP address"
     return 1
+}
+
+# Fully-qualified hostname, with fallbacks for images that ship no `hostname`
+# binary. Bash always sets $HOSTNAME, so this never fails.
+get_fqdn() {
+    local name=""
+    command_exists hostname && name="$(hostname -f 2>/dev/null || hostname 2>/dev/null)"
+    [[ -z "$name" && -r /etc/hostname ]] && name="$(cat /etc/hostname)"
+    [[ -z "$name" ]] && name="${HOSTNAME:-$(uname -n)}"
+    printf '%s' "$name"
+}
+
+# Short hostname (first label of the FQDN).
+get_hostname_short() {
+    local name
+    name="$(get_fqdn)"
+    printf '%s' "${name%%.*}"
 }
 
 get_primary_interface() {

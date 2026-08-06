@@ -403,7 +403,7 @@ configure_nrpe() {
 
     local nrpe_cfg="/usr/local/nagios/etc/nrpe.cfg"
     local server_ip
-    server_ip="$(hostname -I | awk '{print $1}')"
+    server_ip="$(get_private_ip 2>/dev/null || echo 127.0.0.1)"
 
     # Backup original config
     cp "$nrpe_cfg" "${nrpe_cfg}.bak"
@@ -548,7 +548,7 @@ display_summary() {
     print_header "Installation Complete"
 
     local ip_addr
-    ip_addr="$(hostname -I | awk '{print $1}')"
+    ip_addr="$(get_private_ip 2>/dev/null || echo "<this-host>")"
     local protocol="http"
     [ "$ENABLE_SSL" = "yes" ] && protocol="https"
 

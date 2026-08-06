@@ -586,7 +586,7 @@ display_summary() {
     print_header "Installation Complete"
 
     local ip_addr
-    ip_addr="$(hostname -I | awk '{print $1}')"
+    ip_addr="$(get_private_ip 2>/dev/null || echo "<this-host>")"
 
     print_success "Nginx installed and configured successfully!"
     echo

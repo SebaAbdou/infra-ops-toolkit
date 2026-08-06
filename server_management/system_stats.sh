@@ -130,7 +130,7 @@ gather_system_info() {
     OS_CODENAME="$(detect_os_codename)"
     ARCH="$(detect_arch)"
     KERNEL="$(uname -r)"
-    HOSTNAME_FQDN="$(hostname -f 2>/dev/null || hostname)"
+    HOSTNAME_FQDN="$(get_fqdn)"
 
     # Uptime straight from the kernel, locale independent, unlike `uptime -p`.
     UPTIME_SECONDS="$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)"
@@ -245,15 +245,22 @@ gather_system_info() {
     case "$OS_FAMILY" in
         debian)
             if command_exists apt-get; then
-                PENDING_UPDATES="$(apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | grep -c '^Inst ' || echo 0)"
+                # `grep -c` prints its count and *also* exits 1 when that
+                # count is zero, so `|| echo 0` would append a second line and
+                # corrupt the JSON. `|| true` swallows the status only.
+                PENDING_UPDATES="$(apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | grep -c '^Inst ' || true)"
             fi
             ;;
         rhel)
             if command_exists dnf || command_exists dnf5; then
-                PENDING_UPDATES="$("$(get_package_manager)" -C --quiet check-update 2>/dev/null | grep -cE '^[a-zA-Z0-9]' || echo 0)"
+                PENDING_UPDATES="$("$(get_package_manager)" -C --quiet check-update 2>/dev/null | grep -cE '^[a-zA-Z0-9]' || true)"
             fi
             ;;
     esac
+
+    # Whatever the package manager did, the value has to be a bare integer:
+    # it is emitted unquoted into both JSON and the Prometheus exposition.
+    [[ "$PENDING_UPDATES" =~ ^[0-9]+$ ]] || PENDING_UPDATES="-1"
 
     # Reboot required?
     REBOOT_REQUIRED="no"

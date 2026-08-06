@@ -308,7 +308,7 @@ access_log daemon:/var/log/squid/access.log squid
 cache_log /var/log/squid/cache.log
 
 # Hostname
-visible_hostname $(hostname)
+visible_hostname $(get_fqdn)
 EOF
 }
 
@@ -375,7 +375,7 @@ refresh_pattern .               0       20%     4320
 access_log daemon:/var/log/squid/access.log squid
 cache_log /var/log/squid/cache.log
 
-visible_hostname $(hostname)
+visible_hostname $(get_fqdn)
 EOF
 
     print_warning "Transparent mode needs a NAT redirect. Every current distribution"
@@ -417,7 +417,7 @@ cache deny all
 access_log daemon:/var/log/squid/access.log squid
 cache_log /var/log/squid/cache.log
 
-visible_hostname $(hostname)
+visible_hostname $(get_fqdn)
 EOF
 
     print_info "Backend: ${backend_host}:${backend_port}"
@@ -479,7 +479,7 @@ display_summary() {
     print_header "Installation Complete"
 
     local ip_addr
-    ip_addr="$(hostname -I | awk '{print $1}')"
+    ip_addr="$(get_private_ip 2>/dev/null || echo "<this-host>")"
 
     print_success "Squid proxy server installed successfully!"
     echo

@@ -88,6 +88,31 @@ print('ok')
     [ "$status" -eq 0 ]
 }
 
+@test "numeric json fields are bare integers" {
+    # Regression: `grep -c` prints its count *and* exits 1 when the count is
+    # zero, so a trailing `|| echo 0` appended a second line and pending_updates
+    # landed in the document as "0\n0". That made the whole payload
+    # unparseable, and only on hosts that happened to be fully patched.
+    "$STATS" --format json --no-public-ip >"${TEST_TMP}/out.json"
+    run python3 -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+for path in (('security','pending_updates'), ('security','fips_enabled'),
+             ('cpu','logical_count'), ('system','uptime_seconds'),
+             ('workload','services_running')):
+    value = d[path[0]][path[1]]
+    assert isinstance(value, int), f'{path} is {type(value).__name__}, expected int'
+print('ok')
+" "${TEST_TMP}/out.json"
+    [ "$status" -eq 0 ]
+}
+
+@test "prometheus pending_updates is a single numeric sample" {
+    "$STATS" --format prometheus --no-public-ip >"${TEST_TMP}/out.prom"
+    run bash -c "grep -c '^iot_pending_updates ' '${TEST_TMP}/out.prom'"
+    [ "$output" = "1" ]
+}
+
 @test "csv output has a header and consistent column count" {
     "$STATS" --format csv --no-public-ip >"${TEST_TMP}/out.csv"
     run python3 -c "

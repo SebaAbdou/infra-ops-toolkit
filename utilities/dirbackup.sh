@@ -103,7 +103,7 @@ generate_backup_filename() {
     local source_basename
     source_basename="$(basename "$SOURCE_DIR")"
     local hostname
-    hostname="$(hostname -s)"
+    hostname="$(get_hostname_short)"
     local timestamp
     timestamp="$(date +%Y%m%d_%H%M%S)"
 
@@ -346,7 +346,7 @@ apply_retention() {
     local source_basename
     source_basename="$(basename "$SOURCE_DIR")"
     local hostname
-    hostname="$(hostname -s)"
+    hostname="$(get_hostname_short)"
     local deleted_count=0
 
     # Find and delete old backups
@@ -387,7 +387,7 @@ send_email_notification() {
     local backup_file="$1"
     local status="$2"
     local hostname
-    hostname="$(hostname -f)"
+    hostname="$(get_fqdn)"
     local file_size
     file_size="$(du -h "$backup_file" | awk '{print $1}')"
 

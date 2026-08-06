@@ -276,7 +276,7 @@ configure_local_minion() {
     write_file /etc/salt/minion.d/00-toolkit.conf 0644 <<EOF
 # Managed by infra-ops-toolkit ${IOT_VERSION}
 master: 127.0.0.1
-id: $(hostname -s)
+id: $(get_hostname_short)
 EOF
     print_success "Local minion pointed at 127.0.0.1"
 }
@@ -290,7 +290,7 @@ start_services() {
     if [[ "$INSTALL_MINION" == yes && "$AUTO_ACCEPT_LOCAL" == yes ]] && ! is_dry_run; then
         wait_for_service salt-master 60 || true
         local minion_id
-        minion_id="$(hostname -s)"
+        minion_id="$(get_hostname_short)"
         print_info "Accepting the co-located minion key (${minion_id})"
         salt-key -y -a "$minion_id" >/dev/null 2>&1 \
             || print_warning "Key not accepted automatically; run: salt-key -a ${minion_id}"

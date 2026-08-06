@@ -644,7 +644,7 @@ display_summary() {
     print_header "Installation Complete"
 
     local ip_addr
-    ip_addr="$(hostname -I | awk '{print $1}')"
+    ip_addr="$(get_private_ip 2>/dev/null || echo "<this-host>")"
     local user_home="/home/$USERNAME"
 
     print_success "Flask application installed successfully!"
