@@ -60,7 +60,7 @@ jobs:
           category: trivy-config
 
       - name: Checkov Terraform policy checks
-        uses: bridgecrewio/checkov-action@v12.3115.0
+        uses: bridgecrewio/checkov-action@v12.3117.0
         with:
           directory: terraform/
           framework: terraform
